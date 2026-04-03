@@ -1,0 +1,84 @@
+---
+title: "Introduction"
+description: "What PyTorch Geometric is, what problems it solves, and how it fits in the ML ecosystem."
+---
+
+**PyG** *(PyTorch Geometric)* is a library built on top of [PyTorch](https://pytorch.org/) for writing and training Graph Neural Networks (GNNs). It covers a wide range of applications on structured and irregular data — from citation networks and social graphs to 3D point clouds and molecular graphs.
+
+PyG implements methods from geometric deep learning, providing easy-to-use mini-batch loaders, a large collection of benchmark datasets, and helpful graph transforms — all with a tensor-centric API that stays close to vanilla PyTorch.
+
+<Tip>
+  If you already know PyTorch, you already know most of what you need to use PyG. The API is intentionally designed to feel like PyTorch-on-the-rocks: familiar conventions, familiar patterns.
+</Tip>
+
+## Library highlights
+
+**Easy-to-use and unified API**
+
+Training a GNN model takes 10–20 lines of code. PyG keeps its design principles close to vanilla PyTorch — tensor-centric, explicit, and composable. If you are familiar with PyTorch, the transition to PyG is straightforward.
+
+**Comprehensive GNN models**
+
+Most state-of-the-art GNN architectures are implemented and maintained by library developers or the original paper authors. Models are ready to apply out of the box.
+
+**Great flexibility**
+
+Existing models are easy to extend for your own research. PyG's message passing API makes it simple to modify aggregation, message, and update functions or build entirely new architectures from scratch.
+
+**Large-scale real-world support**
+
+PyG supports a range of graph types and scales:
+
+- Scalable GNNs for graphs with millions of nodes
+- Dynamic GNNs for temporal node predictions
+- Heterogeneous GNNs with multiple node types and edge types
+
+## Key statistics
+
+| Metric | Count |
+|--------|-------|
+| GNN layers | 50+ |
+| Benchmark datasets | 100+ |
+| GitHub stars | 23k+ |
+| Current version | 2.8.0 |
+
+## Architecture overview
+
+PyG is structured as a multi-layer framework. Each layer serves a distinct purpose:
+
+**Engine**
+
+The engine builds on PyTorch's deep learning framework with full [`torch.compile`](https://pytorch-geometric.readthedocs.io/en/latest/advanced/compile.html) and TorchScript support. It also integrates efficient CPU/CUDA libraries for sparse data operations, such as [`pyg-lib`](https://github.com/pyg-team/pyg-lib).
+
+**Storage**
+
+The storage layer handles data processing, transformation, and loading pipelines. It manages large-scale graph datasets efficiently and provides first-class support for heterogeneous graphs and a variety of neighborhood sampling strategies.
+
+**Operators**
+
+The operators layer bundles essential GNN building blocks — aggregation functions, normalization layers, pooling operations, and graph utilities — that can be combined across model architectures.
+
+**Models**
+
+PyG ships a large collection of pre-built GNN models backed by published research. Thanks to the flexible architecture below, users can easily modify these models or compose their own.
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation">
+    Install PyG for your PyTorch and CUDA version with pip.
+  </Card>
+  <Card title="Quickstart" icon="bolt" href="/quickstart">
+    Train your first GNN on the Cora dataset in minutes.
+  </Card>
+  <Card title="Core concepts" icon="book-open" href="/concepts/data-handling">
+    Learn how PyG represents graphs with the `Data` object.
+  </Card>
+  <Card title="API reference" icon="code" href="/api/nn-conv">
+    Browse all GNN layers, models, and utilities.
+  </Card>
+</CardGroup>
+
+<Note>
+  The best way to learn PyG interactively is through the curated [Google Colab notebooks](https://pytorch-geometric.readthedocs.io/en/latest/get_started/colabs.html). For a deeper theoretical foundation, the [Stanford CS224W: Machine Learning with Graphs](https://www.youtube.com/watch?v=JAB_plj2rbA) lecture series pairs well with PyG's implementation.
+</Note>

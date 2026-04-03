@@ -1,0 +1,579 @@
+---
+title: "Transforms"
+description: "API reference for graph data transforms in torch_geometric.transforms."
+---
+
+Transforms are callable objects that take a `Data` (or `HeteroData`) object and return a modified copy. They are the standard way to pre-process, augment, or enrich graph data in PyG.
+
+```python
+import torch_geometric.transforms as T
+from torch_geometric.datasets import Planetoid
+
+# A single transform
+dataset = Planetoid(
+    root='/tmp/Cora',
+    name='Cora',
+    transform=T.NormalizeFeatures(),
+)
+
+# A pipeline of transforms applied in sequence
+transform = T.Compose([
+    T.NormalizeFeatures(),
+    T.ToUndirected(),
+    T.AddSelfLoops(),
+])
+
+data = transform(data)
+```
+
+**`transform` vs `pre_transform`**
+
+| Argument | When applied | Use case |
+|---|---|---|
+| `transform` | Every time a graph is accessed | Data augmentation, on-the-fly feature computation |
+| `pre_transform` | Once, before saving to disk | Expensive graph construction (e.g. building kNN graph from point clouds) |
+
+---
+
+<AccordionGroup>
+  <Accordion title="Feature transforms">
+    Transforms that modify or augment node and edge feature matrices.
+
+    **NormalizeFeatures**
+
+    Row-normalizes node feature matrices so that each node's feature vector has unit L1 norm (sums to 1). Equivalent to the row-stochastic normalization used in GCN.
+
+    ```python
+    import torch_geometric.transforms as T
+
+    transform = T.NormalizeFeatures(attrs=['x'])
+    data = transform(data)
+    ```
+
+    <ParamField path="attrs" type="list" default="['x']">
+      Names of the tensor attributes to normalize. Extend to include `'edge_attr'` or other feature tensors.
+    </ParamField>
+
+    ---
+
+    **SVDFeatureReduction**
+
+    Reduces node feature dimensionality using truncated SVD. Useful when node features are very high-dimensional (e.g. bag-of-words) and a dense embedding is preferred.
+
+    ```python
+    transform = T.SVDFeatureReduction(out_channels=128)
+    data = transform(data)
+    # data.x is now [num_nodes, 128]
+    ```
+
+    <ParamField path="out_channels" type="int" required>
+      Target dimensionality after reduction.
+    </ParamField>
+
+    ---
+
+    **Constant**
+
+    Appends a constant value to each node's feature vector. Useful when nodes have no features and a placeholder is needed.
+
+    ```python
+    transform = T.Constant(value=1.0, cat=True)
+    ```
+
+    <ParamField path="value" type="float" default="1.0">
+      The constant to append.
+    </ParamField>
+
+    <ParamField path="cat" type="bool" default="True">
+      If `True`, concatenate to existing `x`. If `False`, replace `x`.
+    </ParamField>
+
+    ---
+
+    **OneHotDegree**
+
+    Appends a one-hot encoding of each node's degree to its feature vector. Often used in datasets where nodes lack features.
+
+    ```python
+    transform = T.OneHotDegree(max_degree=10, in_degree=False, cat=True)
+    data = transform(data)
+    # data.x gains 11 additional columns (0 through max_degree)
+    ```
+
+    <ParamField path="max_degree" type="int" required>
+      Maximum degree to encode. Nodes with higher degrees are clamped to `max_degree`.
+    </ParamField>
+
+    <ParamField path="in_degree" type="bool" default="False">
+      If `True`, encode in-degree instead of out-degree.
+    </ParamField>
+
+    <ParamField path="cat" type="bool" default="True">
+      If `True`, concatenate to existing `x`. If `False`, replace `x`.
+    </ParamField>
+
+    ---
+
+    **FeaturePropagation**
+
+    Fills in missing node features by propagating known features through the graph structure. Useful for handling partially-observed node features.
+
+    ```python
+    transform = T.FeaturePropagation(missing_mask=mask, num_iterations=40)
+    ```
+
+    ---
+
+    **LocalDegreeProfile**
+
+    Appends the Local Degree Profile (LDP) to node features: `[degree, min_neighbor_degree, max_neighbor_degree, mean_neighbor_degree, std_neighbor_degree]`.
+
+    ```python
+    transform = T.LocalDegreeProfile()
+    ```
+  </Accordion>
+
+  <Accordion title="Graph structure transforms">
+    Transforms that modify the graph's edge connectivity.
+
+    **AddSelfLoops**
+
+    Adds self-loop edges `(i, i)` for every node. Required by some GNN variants (e.g. vanilla GCN).
+
+    ```python
+    transform = T.AddSelfLoops()
+    data = transform(data)
+    ```
+
+    **AddRemainingSelfLoops**
+
+    Adds self-loop edges only for nodes that do not already have one. Avoids duplicate self-loops.
+
+    ```python
+    transform = T.AddRemainingSelfLoops()
+    ```
+
+    **RemoveSelfLoops**
+
+    Removes all self-loop edges from the graph.
+
+    ```python
+    transform = T.RemoveSelfLoops()
+    ```
+
+    ---
+
+    **ToUndirected**
+
+    Converts a directed graph to an undirected one by adding the reverse of every edge. For `HeteroData`, also adds reverse edge types.
+
+    ```python
+    transform = T.ToUndirected()
+    data = transform(data)
+    # Every edge (i→j) gains its reverse (j→i)
+    ```
+
+    ---
+
+    **KNNGraph**
+
+    Constructs a k-nearest-neighbor graph from `data.pos` (node positions). Commonly applied as a `pre_transform` on point cloud datasets.
+
+    ```python
+    transform = T.KNNGraph(k=6, loop=False, force_undirected=False)
+    data = transform(data)
+    # data.edge_index contains kNN edges based on 3D positions
+    ```
+
+    <ParamField path="k" type="int" default="6">
+      Number of nearest neighbors per node.
+    </ParamField>
+
+    <ParamField path="loop" type="bool" default="False">
+      Include self-loops (each node is its own nearest neighbor).
+    </ParamField>
+
+    <ParamField path="force_undirected" type="bool" default="False">
+      Symmetrize the resulting edge set.
+    </ParamField>
+
+    <ParamField path="flow" type="str" default="source_to_target">
+      Direction of edges: `'source_to_target'` or `'target_to_source'`.
+    </ParamField>
+
+    ---
+
+    **RadiusGraph**
+
+    Constructs a graph by connecting all pairs of nodes within a radius `r` in Euclidean space. Requires `data.pos`.
+
+    ```python
+    transform = T.RadiusGraph(r=0.5, loop=False, max_num_neighbors=32)
+    data = transform(data)
+    ```
+
+    <ParamField path="r" type="float" required>
+      Maximum distance between connected nodes.
+    </ParamField>
+
+    <ParamField path="max_num_neighbors" type="int" default="32">
+      Maximum number of neighbors per node. Prevents unbounded connectivity in dense regions.
+    </ParamField>
+
+    ---
+
+    **GDC**
+
+    Applies Graph Diffusion Convolution (GDC) to sparsify and smooth the graph. Replaces `edge_index` with a diffused version using either personalized PageRank or heat kernel diffusion.
+
+    ```python
+    transform = T.GDC(
+        self_loop_weight=1,
+        normalization_in='sym',
+        normalization_out='col',
+        diffusion_kwargs={'method': 'ppr', 'alpha': 0.05},
+        sparsification_kwargs={'method': 'threshold', 'avg_degree': 64},
+    )
+    data = transform(data)
+    ```
+
+    ---
+
+    **TwoHop**
+
+    Adds edges between all nodes that share a common neighbor (2-hop connectivity). Augments the original edges with second-order connections.
+
+    ```python
+    transform = T.TwoHop()
+    ```
+
+    ---
+
+    **LineGraph**
+
+    Converts a graph to its line graph (edges become nodes, adjacent edges become connected).
+
+    ```python
+    transform = T.LineGraph(force_directed=False)
+    ```
+
+    ---
+
+    **RemoveIsolatedNodes**
+
+    Removes nodes with no edges from the graph and re-indexes the remaining nodes.
+
+    ```python
+    transform = T.RemoveIsolatedNodes()
+    ```
+
+    ---
+
+    **VirtualNode**
+
+    Adds a single virtual "super-node" connected to all other nodes. Improves long-range information propagation in GNNs.
+
+    ```python
+    transform = T.VirtualNode()
+    ```
+
+    ---
+
+    **LargestConnectedComponents**
+
+    Retains only the largest connected component(s) of the graph.
+
+    ```python
+    transform = T.LargestConnectedComponents(num_components=1)
+    ```
+  </Accordion>
+
+  <Accordion title="Positional encodings">
+    Transforms that compute and attach positional encoding vectors to nodes. Particularly useful for graph transformers, which lack the inductive bias of message passing.
+
+    **AddLaplacianEigenvectorPE**
+
+    Computes the `k` smallest non-trivial eigenvectors of the graph Laplacian and stores them as node features.
+
+    ```python
+    import torch_geometric.transforms as T
+
+    transform = T.AddLaplacianEigenvectorPE(
+        k=8,
+        attr_name='laplacian_eigenvector_pe',
+    )
+    data = transform(data)
+    print(data.laplacian_eigenvector_pe.shape)  # [num_nodes, 8]
+    ```
+
+    <ParamField path="k" type="int" required>
+      Number of eigenvectors (encoding dimensionality). Cannot exceed `num_nodes - 1`.
+    </ParamField>
+
+    <ParamField path="attr_name" type="str" default="laplacian_eigenvector_pe">
+      Attribute name to store the encoding under.
+    </ParamField>
+
+    <ParamField path="is_undirected" type="bool" default="False">
+      Treat the graph as undirected when computing the Laplacian.
+    </ParamField>
+
+    ---
+
+    **AddRandomWalkPE**
+
+    Computes random walk landing probabilities as positional encodings. The `walk_length`-step random walk probabilities from each node to itself form the encoding.
+
+    ```python
+    transform = T.AddRandomWalkPE(
+        walk_length=16,
+        attr_name='random_walk_pe',
+    )
+    data = transform(data)
+    print(data.random_walk_pe.shape)  # [num_nodes, 16]
+    ```
+
+    <ParamField path="walk_length" type="int" required>
+      Number of random walk steps (encoding dimensionality).
+    </ParamField>
+
+    <ParamField path="attr_name" type="str" default="random_walk_pe">
+      Attribute name to store the encoding under.
+    </ParamField>
+
+    ---
+
+    **Using positional encodings with GPS**
+
+    ```python
+    import torch_geometric.transforms as T
+    from torch_geometric.datasets import Planetoid
+
+    transform = T.Compose([
+        T.AddLaplacianEigenvectorPE(k=8, attr_name='laplacian_eigenvector_pe'),
+        T.AddRandomWalkPE(walk_length=16, attr_name='random_walk_pe'),
+    ])
+
+    dataset = Planetoid(root='/tmp/Cora', name='Cora', transform=transform)
+    data = dataset[0]
+    # data now has both PE attributes ready for a graph transformer
+    ```
+  </Accordion>
+
+  <Accordion title="Data splitting transforms">
+    Transforms that attach train/val/test masks or create edge split datasets. Applied once to a `Data` object rather than through a dataset argument.
+
+    **RandomNodeSplit**
+
+    Randomly assigns each node to train, validation, or test. Attaches `train_mask`, `val_mask`, and `test_mask` boolean tensors.
+
+    ```python
+    import torch_geometric.transforms as T
+
+    transform = T.RandomNodeSplit(
+        split='train_rest',   # 'train_rest' | 'test_rest' | 'random'
+        num_splits=1,
+        num_val=500,
+        num_test=1000,
+    )
+    data = transform(data)
+    print(data.train_mask.sum())  # nodes assigned to training
+    ```
+
+    <ParamField path="split" type="str" default="train_rest">
+      Split strategy. `'train_rest'` assigns all remaining nodes to training; `'random'` samples randomly for all three splits.
+    </ParamField>
+
+    <ParamField path="num_splits" type="int" default="1">
+      Number of independent random splits to generate. If greater than 1, masks become 2-D tensors of shape `[num_nodes, num_splits]`.
+    </ParamField>
+
+    <ParamField path="num_val" type="int or float" default="500">
+      Number (or fraction) of nodes for validation.
+    </ParamField>
+
+    <ParamField path="num_test" type="int or float" default="1000">
+      Number (or fraction) of nodes for testing.
+    </ParamField>
+
+    ---
+
+    **RandomLinkSplit**
+
+    Splits edges into train/val/test portions and returns three `Data` objects. The standard way to set up link prediction tasks.
+
+    ```python
+    transform = T.RandomLinkSplit(
+        num_val=0.05,
+        num_test=0.10,
+        is_undirected=True,
+        add_negative_train_samples=False,
+    )
+    train_data, val_data, test_data = transform(data)
+    ```
+
+    <ParamField path="num_val" type="float" default="0.05">
+      Fraction of edges used for validation.
+    </ParamField>
+
+    <ParamField path="num_test" type="float" default="0.10">
+      Fraction of edges used for testing.
+    </ParamField>
+
+    <ParamField path="is_undirected" type="bool" default="True">
+      If `True`, only samples edges in one direction to avoid data leakage.
+    </ParamField>
+
+    <ParamField path="neg_sampling_ratio" type="float" default="1.0">
+      Ratio of negative to positive edge samples to include in the split.
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="3D point cloud transforms">
+    Geometric transforms for 3D point cloud and mesh data. Most require `data.pos` (node positions) to be set.
+
+    **SamplePoints**
+
+    Uniformly samples a fixed number of points from a triangle mesh surface, replacing `data.pos`. Used as a `pre_transform` on ModelNet and ShapeNet.
+
+    ```python
+    import torch_geometric.transforms as T
+    from torch_geometric.datasets import ModelNet
+
+    dataset = ModelNet(
+        root='/tmp/ModelNet10',
+        name='10',
+        transform=T.SamplePoints(num=1024),
+    )
+    data = dataset[0]
+    print(data.pos.shape)  # [1024, 3]
+    ```
+
+    <ParamField path="num" type="int" required>
+      Number of points to sample.
+    </ParamField>
+
+    <ParamField path="remove_faces" type="bool" default="True">
+      Remove face information after sampling.
+    </ParamField>
+
+    <ParamField path="include_normals" type="bool" default="False">
+      Also sample surface normals and store them in `data.normal`.
+    </ParamField>
+
+    ---
+
+    **FixedPoints**
+
+    Sub-samples or oversamples a point cloud to a fixed number of points.
+
+    ```python
+    transform = T.FixedPoints(num=1024, replace=True, allow_duplicates=False)
+    ```
+
+    <ParamField path="num" type="int" required>
+      Target number of points.
+    </ParamField>
+
+    <ParamField path="replace" type="bool" default="True">
+      Sample with replacement. Required when `num` exceeds the original point count.
+    </ParamField>
+
+    ---
+
+    **RandomJitter**
+
+    Adds Gaussian or uniform noise to node positions. Used for point cloud augmentation during training.
+
+    ```python
+    transform = T.RandomJitter(translate=0.01)
+    data = transform(data)
+    # data.pos += small random noise
+    ```
+
+    <ParamField path="translate" type="float or list">
+      Noise scale. A single float applies the same scale per axis; a list specifies per-axis scales.
+    </ParamField>
+
+    ---
+
+    **Other geometric transforms**
+
+    ```python
+    T.Center()               # Translate positions to center around the origin
+    T.NormalizeScale()       # Scale positions to fit in a unit sphere
+    T.NormalizeRotation()    # Align principal axes with coordinate axes
+    T.RandomFlip(axis=0)     # Randomly flip positions along an axis
+    T.RandomRotate(degrees=180, axis=2)   # Random rotation around an axis
+    T.RandomScale(scales=(0.9, 1.1))      # Random uniform scaling
+    T.LinearTransformation(matrix)        # Apply a fixed linear transformation
+
+    # Coordinate transforms (compute relative edge coordinates)
+    T.Cartesian(norm=True)   # Cartesian edge coordinates
+    T.Polar(norm=True)       # Polar edge coordinates
+    T.Spherical(norm=True)   # Spherical edge coordinates
+    T.Distance(norm=True)    # Euclidean distance as edge feature
+    ```
+
+    ---
+
+    **Full point cloud pre-processing pipeline**
+
+    ```python
+    import torch_geometric.transforms as T
+    from torch_geometric.datasets import ModelNet
+    from torch_geometric.loader import DataLoader
+
+    pre_transform = T.Compose([
+        T.SamplePoints(1024),
+        T.KNNGraph(k=20),
+    ])
+
+    transform = T.Compose([
+        T.RandomJitter(0.005),
+        T.RandomFlip(1),
+        T.RandomShear(0.1),
+        T.NormalizeScale(),
+    ])
+
+    dataset = ModelNet(
+        root='/tmp/ModelNet10',
+        name='10',
+        train=True,
+        pre_transform=pre_transform,
+        transform=transform,
+    )
+
+    loader = DataLoader(dataset, batch_size=32, shuffle=True)
+    ```
+  </Accordion>
+
+  <Accordion title="Heterogeneous graph transforms">
+    Transforms with specific support for `HeteroData` objects.
+
+    **AddMetaPaths**
+
+    Augments a heterogeneous graph with new edge types derived from meta-paths (sequences of node types).
+
+    ```python
+    import torch_geometric.transforms as T
+
+    # In a paper-author-institution graph:
+    # Add 'co-author' edges (author → paper → author)
+    metapaths = [[('author', 'writes', 'paper'), ('paper', 'written_by', 'author')]]
+
+    transform = T.AddMetaPaths(metapaths=metapaths, drop_orig_edge_types=False)
+    data = transform(hetero_data)
+    ```
+
+    **ToUndirected (heterogeneous)**
+
+    Works on `HeteroData` as well. Adds reverse edge types for every existing edge type.
+
+    ```python
+    transform = T.ToUndirected()
+    data = transform(hetero_data)
+    # Adds ('paper', 'rev_writes', 'author') if ('author', 'writes', 'paper') exists
+    ```
+  </Accordion>
+</AccordionGroup>

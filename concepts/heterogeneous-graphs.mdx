@@ -1,0 +1,160 @@
+---
+title: "Heterogeneous Graphs"
+description: "Working with graphs that have multiple node types and edge types in PyTorch Geometric."
+---
+
+A **heterogeneous graph** has more than one type of node or edge. Real-world examples include:
+
+- **Knowledge graphs** — entities of different types (person, company, location) connected by typed relations (founded, located\_in, works\_at)
+- **Academic networks** — `author` and `paper` nodes connected by `writes` and `cites` edges
+- **Recommendation systems** — `user` and `item` nodes connected by `clicks`, `purchases`, or `reviews` edges
+
+PyTorch Geometric represents these with `torch_geometric.data.HeteroData`.
+
+## The `HeteroData` class
+
+`HeteroData` is a nested dictionary-like object. Node types and edge types are accessed using string or tuple keys.
+
+### Accessing node features
+
+```python
+from torch_geometric.data import HeteroData
+import torch
+
+data = HeteroData()
+
+data['author'].x = torch.randn(300, 64)   # 300 authors, 64 features each
+data['paper'].x = torch.randn(1000, 128)  # 1000 papers, 128 features each
+
+print(data['author'].x.shape)  # torch.Size([300, 64])
+print(data['paper'].x.shape)   # torch.Size([1000, 128])
+```
+
+### Accessing edge connectivity
+
+Edge types are described by a 3-tuple `(src_type, rel_type, dst_type)` and accessed via the same bracket syntax:
+
+```python
+# 500 author→paper edges
+data['author', 'writes', 'paper'].edge_index = torch.randint(0, 300, (2, 500))
+data['author', 'writes', 'paper'].edge_index[1] = torch.randint(0, 1000, (500,))
+
+print(data['author', 'writes', 'paper'].edge_index.shape)  # torch.Size([2, 500])
+```
+
+<Note>
+Edge types are always 3-tuples of the form `(src_node_type, relation_type, dst_node_type)`. PyG uses this triple to uniquely identify each edge type and route messages correctly during heterogeneous message passing.
+</Note>
+
+### Graph metadata
+
+`data.metadata()` returns a 2-tuple of all node type names and all edge type tuples present in the graph:
+
+```python
+node_types, edge_types = data.metadata()
+# node_types: ['author', 'paper']
+# edge_types: [('author', 'writes', 'paper')]
+```
+
+## Building a complete academic graph
+
+```python
+import torch
+from torch_geometric.data import HeteroData
+
+data = HeteroData()
+
+# Node features
+data['author'].x = torch.randn(300, 64)
+data['paper'].x  = torch.randn(1000, 128)
+
+# author → paper edges (author writes a paper)
+data['author', 'writes', 'paper'].edge_index = torch.stack([
+    torch.randint(0, 300, (500,)),   # source: author indices
+    torch.randint(0, 1000, (500,)),  # target: paper indices
+])
+
+# paper → paper edges (citation)
+data['paper', 'cites', 'paper'].edge_index = torch.stack([
+    torch.randint(0, 1000, (2000,)),
+    torch.randint(0, 1000, (2000,)),
+])
+
+# Graph-level target (not required)
+data['paper'].y = torch.randint(0, 5, (1000,))  # paper topic labels
+
+node_types, edge_types = data.metadata()
+print(node_types)   # ['author', 'paper']
+print(edge_types)   # [('author', 'writes', 'paper'), ('paper', 'cites', 'paper')]
+
+# Move everything to GPU
+data = data.to('cuda')
+```
+
+## Converting a homogeneous model to heterogeneous
+
+If you already have a homogeneous GNN model, `to_hetero()` wraps it to operate on each node type and edge type independently, tying together parameters where appropriate:
+
+```python
+import torch
+import torch.nn.functional as F
+from torch_geometric.nn import SAGEConv, to_hetero
+
+class HomogeneousGNN(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv1 = SAGEConv((-1, -1), 64)
+        self.conv2 = SAGEConv((-1, -1), 32)
+
+    def forward(self, x, edge_index):
+        x = self.conv1(x, edge_index).relu()
+        x = self.conv2(x, edge_index)
+        return x
+
+model = HomogeneousGNN()
+
+# Wrap the model to handle multiple node/edge types
+model = to_hetero(model, data.metadata(), aggr='sum')
+```
+
+After conversion, `model` accepts the node feature dictionary `data.x_dict` and the edge index dictionary `data.edge_index_dict`:
+
+```python
+out = model(data.x_dict, data.edge_index_dict)
+# out is a dict: {'author': Tensor, 'paper': Tensor}
+```
+
+## Native heterogeneous layers: `HGTConv`
+
+For heterogeneous graph transformers, PyG provides `HGTConv` (Heterogeneous Graph Transformer). It learns separate attention heads for each node and edge type, making it well-suited for graphs with many distinct relation types.
+
+```python
+from torch_geometric.nn import HGTConv, Linear
+
+class HGT(torch.nn.Module):
+    def __init__(self, hidden_channels, out_channels, num_heads, metadata):
+        super().__init__()
+        self.lin_dict = torch.nn.ModuleDict()
+        for node_type in metadata[0]:
+            self.lin_dict[node_type] = Linear(-1, hidden_channels)
+
+        self.conv = HGTConv(hidden_channels, hidden_channels,
+                            metadata, num_heads)
+        self.lin = Linear(hidden_channels, out_channels)
+
+    def forward(self, x_dict, edge_index_dict):
+        x_dict = {
+            node_type: self.lin_dict[node_type](x).relu_()
+            for node_type, x in x_dict.items()
+        }
+        x_dict = self.conv(x_dict, edge_index_dict)
+        return self.lin(x_dict['paper'])
+
+model = HGT(hidden_channels=64, out_channels=5,
+            num_heads=4, metadata=data.metadata())
+```
+
+## Related resources
+
+- [nn.conv API reference](/api/nn-conv) — `HGTConv`, `HeteroConv`, and all built-in layers
+- [Training GNN models](/guides/training-gnn-models) — end-to-end training loop examples

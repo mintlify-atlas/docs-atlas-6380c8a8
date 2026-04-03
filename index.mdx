@@ -1,97 +1,120 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "PyTorch Geometric"
+description: "The Graph Neural Network library for PyTorch — build, train, and scale GNN models on any graph-structured data."
 ---
 
-## Setting up
+PyTorch Geometric (PyG) is a library built on [PyTorch](https://pytorch.org/) for deep learning on graphs and other irregular structures. It provides 50+ GNN layer implementations, 100+ benchmark datasets, scalable training utilities, and everything you need to go from raw graph data to production-ready models.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Train your first GNN in under 20 lines of code
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="download" href="/installation">
+    Install PyG with pip or conda for your CUDA version
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Core Concepts" icon="lightbulb" href="/concepts/data-handling">
+    Understand Data objects, message passing, and batching
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/nn-conv">
+    Explore all GNN layers, models, datasets, and utilities
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why PyTorch Geometric?
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="50+ GNN Layers" icon="layer-group">
+    State-of-the-art convolution layers including GCNConv, GATConv, SAGEConv, GINConv, TransformerConv, and many more — all based on a unified MessagePassing interface.
+  </Card>
+  <Card title="Heterogeneous Graphs" icon="diagram-project">
+    Full support for graphs with multiple node and edge types via HeteroData and automatic conversion with `to_hetero()`.
+  </Card>
+  <Card title="100+ Datasets" icon="database">
+    Ready-to-use benchmark datasets including Planetoid (Cora, Citeseer, Pubmed), TUDatasets, QM9, OGB, and many more.
+  </Card>
+  <Card title="Scalable Training" icon="arrow-up-right-dots">
+    Scale to graphs with millions of nodes using NeighborLoader, ClusterLoader, GraphSAINT, and other mini-batch sampling strategies.
+  </Card>
+  <Card title="torch.compile Support" icon="bolt">
+    Full compatibility with `torch.compile` and TorchScript for optimized, production-ready inference.
+  </Card>
+  <Card title="Explainability" icon="magnifying-glass">
+    Built-in GNN explainability with GNNExplainer, CaptumExplainer, and AttentionExplainer to understand model predictions.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Get started in minutes
 
-## Need inspiration?
+<Steps>
+  <Step title="Install PyTorch Geometric">
+    Install the library with pip, matching your PyTorch and CUDA version.
+    ```bash
+    pip install torch-geometric
+    ```
+  </Step>
+  <Step title="Load a dataset">
+    Load one of 100+ built-in benchmark datasets with automatic downloading and processing.
+    ```python
+    from torch_geometric.datasets import Planetoid
+    dataset = Planetoid(root='/tmp/Cora', name='Cora')
+    ```
+  </Step>
+  <Step title="Build your GNN model">
+    Compose GNN layers to build a model. PyG's API stays close to vanilla PyTorch.
+    ```python
+    import torch
+    from torch_geometric.nn import GCNConv
+    import torch.nn.functional as F
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    class GCN(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv1 = GCNConv(dataset.num_features, 16)
+            self.conv2 = GCNConv(16, dataset.num_classes)
+
+        def forward(self, data):
+            x = self.conv1(data.x, data.edge_index).relu()
+            x = F.dropout(x, training=self.training)
+            return self.conv2(x, data.edge_index)
+    ```
+  </Step>
+  <Step title="Train with standard PyTorch">
+    Use the standard PyTorch training loop — no special trainer required.
+    ```python
+    model = GCN()
+    data = dataset[0]
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+
+    model.train()
+    for epoch in range(200):
+        optimizer.zero_grad()
+        out = model(data)
+        loss = F.cross_entropy(out[data.train_mask], data.y[data.train_mask])
+        loss.backward()
+        optimizer.step()
+    ```
+  </Step>
+</Steps>
+
+## Explore by use case
+
+<CardGroup cols={3}>
+  <Card title="Node classification" icon="circle-nodes" href="/guides/training-gnn-models">
+    Predict properties of individual nodes in a graph
+  </Card>
+  <Card title="Link prediction" icon="link" href="/guides/training-gnn-models">
+    Predict whether edges exist between pairs of nodes
+  </Card>
+  <Card title="Graph classification" icon="chart-network" href="/guides/training-gnn-models">
+    Predict a label for an entire graph
+  </Card>
+  <Card title="Custom GNN layers" icon="puzzle-piece" href="/guides/creating-gnn-layers">
+    Implement your own message passing layer
+  </Card>
+  <Card title="Custom datasets" icon="folder-open" href="/guides/creating-datasets">
+    Wrap your own graph data in a PyG dataset
+  </Card>
+  <Card title="Large-scale graphs" icon="expand" href="/guides/scalable-gnns">
+    Train on graphs with millions of nodes via sampling
+  </Card>
+</CardGroup>

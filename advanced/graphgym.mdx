@@ -1,0 +1,256 @@
+---
+title: "GraphGym"
+description: "Using GraphGym for systematic design and benchmarking of Graph Neural Networks."
+---
+
+GraphGym is a platform for **designing and evaluating Graph Neural Networks**, originally proposed in the ["Design Space for Graph Neural Networks"](https://arxiv.org/abs/2011.08843) paper and now officially supported as part of PyG. It enables config-driven GNN experiments with built-in logging, reproducibility, and support for large-scale parallel hyperparameter search.
+
+<Warning>
+  The GraphGym API may change in future releases as PyG works toward deeper integration.
+</Warning>
+
+## What GraphGym provides
+
+<CardGroup cols={2}>
+  <Card title="Modularized pipeline" icon="blocks">
+    Separate, interchangeable components for data loading, GNN layers, task heads, loss functions, optimizers, and training loops.
+  </Card>
+  <Card title="Reproducible experiments" icon="file-code">
+    Every experiment is fully specified by a single YAML configuration file. Unspecified values fall back to well-chosen defaults.
+  </Card>
+  <Card title="Parallel experiment management" icon="zap">
+    Launch thousands of GNN experiments in parallel across a grid of hyperparameters, with automatic result aggregation across seeds.
+  </Card>
+  <Card title="Custom module registration" icon="plug">
+    Register your own datasets, layers, loss functions, optimizers, and training pipelines without forking the PyG codebase.
+  </Card>
+</CardGroup>
+
+## Who GraphGym is for
+
+**Beginners** learning graph representation learning can use GraphGym to explore standardized GNN implementations and evaluation protocols without writing training pipelines from scratch.
+
+**Domain experts** applying GNNs to specific tasks can use GraphGym to systematically search over hundreds of GNN architectures and identify the best design for their dataset — the original paper investigated 10 million model-task combinations and provides a "go-to" design guideline.
+
+**GNN researchers** proposing new layers or tasks can use GraphGym to rigorously benchmark their contributions against baselines across a diverse set of conditions, producing convincing statistical evidence of improvement.
+
+## Installation
+
+GraphGym requires additional dependencies beyond the standard PyG installation:
+
+```bash
+pip install torch-geometric[graphgym]
+```
+
+<Note>
+  GraphGym requires `pytorch-lightning` and `yacs` as additional dependencies. Both are installed automatically by the command above.
+</Note>
+
+## Getting started
+
+Clone the PyG repository and navigate to the GraphGym directory:
+
+```bash
+git clone https://github.com/pyg-team/pytorch_geometric.git
+cd pytorch_geometric/graphgym
+```
+
+### Running a single experiment
+
+A complete experiment is specified by a YAML configuration file. The default example runs node classification on the Cora dataset:
+
+```bash
+python main.py --cfg configs/pyg/example_node.yaml --repeat 3
+```
+
+The `--repeat` flag controls how many random seeds to evaluate. Results are saved to `results/pyg/example_node/`, with each seed in a separate subdirectory. Aggregated statistics (mean and standard deviation across seeds) are written to `results/pyg/example_node/agg/`.
+
+For convenience, a shell wrapper is provided:
+
+```bash
+bash run_single.sh
+```
+
+### Running a batch of experiments
+
+To perform a grid search over multiple configurations:
+
+```bash
+bash run_batch.sh
+```
+
+This script:
+
+1. Takes a base config file (`configs/pyg/example_node.yaml`) and a grid file (`grids/example.txt`)
+2. Generates all configuration combinations from the grid
+3. Launches up to `$MAX_JOBS` experiments concurrently using a built-in queue system
+4. Aggregates results across all models and seeds automatically
+
+The grid file specifies which config fields to vary and what values to try — for example, varying the number of layers, the layer type, and the dataset simultaneously.
+
+To generate config files separately:
+
+```bash
+python configs_gen.py \
+    --config configs/pyg/example_node.yaml \
+    --config_budget configs/pyg/example_node.yaml \
+    --grid grids/example.txt \
+    --out_dir configs
+```
+
+The optional `--config_budget` argument specifies a reference architecture for controlling computational budget. GraphGym auto-adjusts hidden dimensionality to match the reference model's parameter count.
+
+## YAML configuration structure
+
+Every GraphGym experiment is fully described by a YAML file. Below is the structure of a typical configuration:
+
+```yaml
+# Dataset configuration
+dataset:
+  name: cora
+  task: node
+  task_type: classification
+  split: [0.8, 0.1, 0.1]
+  transform: normalize_features
+
+# Model architecture
+model:
+  type: gnn
+  loss_fun: cross_entropy
+  edge_decoding: dot
+  graph_pooling: add
+
+# GNN layer configuration
+gnn:
+  layers_pre_mp: 1
+  layers_mp: 3
+  layers_post_mp: 1
+  dim_inner: 256
+  layer_type: gcnconv
+  stage_type: stack
+  batchnorm: true
+  act: relu
+  dropout: 0.0
+  agg: mean
+  normalize_adj: false
+
+# Training configuration
+train:
+  optimizer: adam
+  base_lr: 0.01
+  max_epoch: 200
+  batch_size: 32
+  scheduler: cos
+  eval_period: 10
+
+# Accelerator: 'auto', 'gpu', or 'cpu'
+accelerator: auto
+```
+
+Unspecified fields automatically inherit defaults from `torch_geometric.graphgym.set_cfg`. To use CPU-only training, add `accelerator: cpu` to any config file.
+
+## Understanding results
+
+After each run, GraphGym writes structured output to `results/${CONFIG_NAME}/`:
+
+| File | Description |
+|------|-------------|
+| `stats.json` | Per-epoch metrics aggregated across seeds |
+| `best.json` | Metrics at the epoch with highest validation accuracy |
+| `val/` | Validation results per seed |
+| `test/` | Test results per seed (when a test split is provided) |
+
+For batch experiments, `results/${CONFIG_NAME}_grid_${GRID_NAME}/agg/` contains:
+
+| File | Description |
+|------|-------------|
+| `val.csv` | Validation accuracy for each model at the final epoch |
+| `val_best.csv` | Results at the epoch with the highest average validation accuracy |
+| `test_best.csv` | Test results at the epoch with the highest average validation accuracy |
+
+## Registering custom modules
+
+GraphGym's module registry allows you to inject custom components without modifying the PyG source tree. Place your custom code in the `custom_graphgym/` directory alongside your project:
+
+<AccordionGroup>
+  <Accordion title="Custom GNN layer">
+    ```python
+    # custom_graphgym/layer/my_conv.py
+    import torch
+    from torch_geometric.graphgym.register import register_layer
+
+    @register_layer('my_conv')
+    class MyConv(torch.nn.Module):
+        def __init__(self, dim_in, dim_out):
+            super().__init__()
+            # Define your layer here.
+
+        def forward(self, batch):
+            # batch.x contains node features,
+            # batch.edge_index contains graph connectivity.
+            return batch
+    ```
+
+    Activate the layer in your config:
+
+    ```yaml
+    gnn:
+      layer_type: my_conv
+    ```
+  </Accordion>
+
+  <Accordion title="Custom dataset">
+    ```python
+    # custom_graphgym/loader/my_dataset.py
+    from torch_geometric.graphgym.register import register_loader
+
+    @register_loader('my_dataset')
+    def load_my_dataset(format, name, dataset_dir):
+        # Return a list of torch_geometric.data.Data objects.
+        ...
+    ```
+
+    Reference the dataset in your config:
+
+    ```yaml
+    dataset:
+      name: my_dataset
+    ```
+  </Accordion>
+
+  <Accordion title="Custom loss function">
+    ```python
+    # custom_graphgym/loss/my_loss.py
+    import torch
+    from torch_geometric.graphgym.register import register_loss
+
+    @register_loss('my_loss')
+    def my_loss(pred, true):
+        return torch.nn.functional.mse_loss(pred, true)
+    ```
+
+    ```yaml
+    model:
+      loss_fun: my_loss
+    ```
+  </Accordion>
+</AccordionGroup>
+
+The full list of customizable component types includes:
+
+- Activations, configurations, feature augmentations, feature encoders
+- GNN heads, layers, network architectures, stages, training pipelines
+- Data loaders, loss functions, optimizers, pooling layers, data transforms
+
+To contribute a module to the PyG package itself (making it available to all PyG users), copy your files into `torch_geometric/graphgym/contrib/` and open a pull request.
+
+<Tip>
+  GraphGym is well-suited for hyperparameter search. Define a grid file that varies learning rate, hidden dimensionality, number of layers, and layer type simultaneously, then let the parallel launcher evaluate all combinations. The aggregated CSV outputs make it straightforward to rank configurations and identify the best design choices for your task.
+</Tip>
+
+## Further reading
+
+- [Training GNN models guide](/guides/training-gnn-models)
+- [Design Space for Graph Neural Networks](https://arxiv.org/abs/2011.08843)
+- [Identity-aware Graph Neural Networks](https://arxiv.org/abs/2101.10320)
+- [GraphGym examples on GitHub](https://github.com/snap-stanford/GraphGym)

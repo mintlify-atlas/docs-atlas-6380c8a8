@@ -1,0 +1,202 @@
+---
+title: "Distributed Training"
+description: "Scaling GNN training across multiple GPUs and machines with PyTorch Geometric."
+---
+
+Training GNNs on real-world graphs presents scalability challenges that single-machine setups cannot address. Graphs with billions of nodes and edges cannot be loaded into the memory of a single machine, and training on them requires distributing both data storage and computation across multiple nodes. PyG provides a dedicated distributed training stack via `torch_geometric.distributed` that handles graph partitioning, distributed sampling, and model training.
+
+<Warning>
+  `torch_geometric.distributed` has been deprecated and will no longer be actively maintained. For distributed training with cuGraph, refer to the [cuGraph examples](https://github.com/rapidsai/cugraph-gnn/tree/main/python/cugraph-pyg/cugraph_pyg/examples).
+</Warning>
+
+## Overview
+
+PyG's distributed training implementation combines two PyTorch communication mechanisms:
+
+- **`torch.distributed.rpc`** for remote neighbor sampling and distributed feature retrieval across partitions
+- **`torch.distributed.ddp`** (Distributed Data Parallel) for synchronized gradient updates during model training
+
+This architecture allows each compute node to operate on its local partition of the graph while asynchronously fetching features and sampled subgraphs from remote partitions via RPC. The result is data parallelism with distinct data partitions per node, without requiring the entire graph to reside on any single machine.
+
+The distributed stack was developed by engineers from Intel and Kumo AI and does not require any additional packages beyond the default PyG installation.
+
+## Architecture components
+
+<CardGroup cols={2}>
+  <Card title="Partitioner" icon="scissors">
+    Splits the graph into balanced partitions using METIS-based partitioning. Each compute node loads only its local partition into memory.
+  </Card>
+  <Card title="LocalGraphStore / LocalFeatureStore" icon="database">
+    Stores local graph topology and node/edge features per partition, with RPC-based lookup for remote data.
+  </Card>
+  <Card title="DistNeighborSampler" icon="shuffle">
+    Implements asynchronous distributed neighbor sampling across local and remote partitions via `torch.distributed.rpc`.
+  </Card>
+  <Card title="DistNeighborLoader" icon="layers">
+    High-level data loader that wraps the sampling engine and presents the same API as the standard PyG `NodeLoader`.
+  </Card>
+</CardGroup>
+
+## Graph partitioning
+
+The first step in any distributed training workflow is partitioning the graph. The `Partitioner` class uses the METIS algorithm (via `pyg-lib`) to split the graph into balanced partitions while minimizing the number of cross-partition edges.
+
+<Steps>
+  <Step title="Partition the graph offline">
+    Run the partitioning script once before training. Each resulting partition is stored as a self-contained directory.
+
+    ```python
+    from torch_geometric.distributed import Partitioner
+
+    partitioner = Partitioner(
+        data=data,
+        num_parts=4,
+        root='./partitions/ogbn-products',
+    )
+    partitioner.generate_partition()
+    ```
+
+    The resulting directory structure looks like:
+
+    ```text
+    partitions/
+    └── ogbn-products/
+        ├── ogbn-products-partitions/
+        │   ├── part_0/
+        │   ├── part_1/
+        │   ├── part_2/
+        │   ├── part_3/
+        │   ├── META.json
+        │   ├── node_map.pt
+        │   └── edge_map.pt
+        ├── ogbn-products-label/
+        │   └── label.pt
+        └── ogbn-products-train-partitions/
+            ├── partition0.pt
+            ├── partition1.pt
+            ├── partition2.pt
+            └── partition3.pt
+    ```
+  </Step>
+
+  <Step title="Copy partitions to the cluster">
+    METIS partitioning is non-deterministic. Generate partitions on a single node and copy the resulting data to all cluster members, or place the partition folder in a shared location accessible by all nodes.
+
+    <Warning>
+      All compute nodes must access the same partition data. Never run the `Partitioner` independently on each node, as this will produce inconsistent partitions.
+    </Warning>
+  </Step>
+</Steps>
+
+METIS balances node counts per partition by default while minimizing cross-partition edges. It also replicates "halo nodes" — 1-hop neighbors that fall into a different partition — so that single-layer neighbor sampling can proceed locally without inter-node communication.
+
+## Data storage: LocalGraphStore and LocalFeatureStore
+
+Each partition is managed by two store classes:
+
+**`LocalGraphStore`** holds the edge indices that define the graph topology within a partition. It maintains partition books — mappings between local node/edge IDs and their global counterparts — enabling consistent cross-partition lookup.
+
+**`LocalFeatureStore`** holds node and edge feature tensors for nodes assigned to a partition. It provides `put`/`get` routines and transparently initiates RPC requests when features for remotely-owned nodes are needed.
+
+```python
+from torch_geometric.distributed import LocalFeatureStore
+from torch_geometric.distributed.event_loop import to_asyncio_future
+
+feature_store = LocalFeatureStore.from_partition(root, partition_idx)
+
+async def get_node_features(node_ids):
+    future = feature_store.lookup_features(node_ids)
+    return await to_asyncio_future(future)
+```
+
+## Distributed neighbor sampling
+
+`DistNeighborSampler` performs neighbor sampling across partitions using asynchronous RPC. A single batch follows three steps:
+
+<Steps>
+  <Step title="Distributed node sampling">
+    Seed nodes are distributed across partitions. For nodes in the local partition, sampling happens locally. For nodes in remote partitions, the sampler issues RPC calls to the owning node. Results are merged layer-by-layer, and sampled nodes become the seed nodes for the next layer.
+  </Step>
+
+  <Step title="Distributed feature lookup">
+    After sampling, the sampler collects features for all sampled nodes and edges. Nodes whose features live in a remote partition trigger RPC requests to the corresponding `LocalFeatureStore`.
+  </Step>
+
+  <Step title="Data conversion">
+    Sampled nodes, edges, and collected features are assembled into a standard PyG `Data` or `HeteroData` object, which is then returned by the data loader for use in the model's forward pass.
+  </Step>
+</Steps>
+
+## Setting up communication
+
+Initialize the DDP process group in your main training script:
+
+```python
+import torch.distributed
+
+torch.distributed.init_process_group(
+    backend='gloo',
+    rank=current_ctx.rank,
+    world_size=current_ctx.world_size,
+    init_method=f'tcp://{master_addr}:{ddp_port}',
+)
+```
+
+<Note>
+  For CPU-based sampling, the `gloo` communication backend is recommended. The RPC group is initialized separately inside each sampler subprocess via the `worker_init_fn` of the data loader.
+</Note>
+
+RPC workers register themselves at startup via `worker_init_fn`, which assigns each worker a distributed context and rank, initializes its `DistNeighborSampler`, and opens an RPC connection that persists for the lifetime of the subprocess.
+
+## Using DistNeighborLoader
+
+`DistNeighborLoader` wraps the distributed sampling engine behind the same interface as PyG's standard `NodeLoader`:
+
+```python
+from torch_geometric.distributed import DistNeighborLoader, LocalGraphStore, LocalFeatureStore
+
+# Load the local partition:
+graph_store = LocalGraphStore.from_partition(root, partition_idx)
+feature_store = LocalFeatureStore.from_partition(root, partition_idx)
+
+loader = DistNeighborLoader(
+    data=(feature_store, graph_store),
+    num_neighbors=[15, 10, 5],
+    input_nodes=train_idx,
+    batch_size=1024,
+    shuffle=True,
+)
+
+for batch in loader:
+    out = model(batch.x, batch.edge_index)
+    loss = criterion(out[batch.batch_size:], batch.y[:batch.batch_size])
+    loss.backward()
+    optimizer.step()
+```
+
+<Warning>
+  Distributed training requires careful handling of batch normalization. Batch statistics are computed independently per partition by default, which can cause divergence. Use `SyncBatchNorm` or avoid batch normalization in favor of layer normalization when training across multiple nodes.
+</Warning>
+
+## Scaling performance
+
+The following benchmarks were measured on `ogbn-products` with a `GraphSAGE` model on PyTorch 2.1 and PyG 2.5, showing near-linear scaling as partition count increases:
+
+| Partitions | batch_size=1024 | batch_size=4096 | batch_size=8192 |
+|------------|-----------------|-----------------|-----------------|
+| 1          | 98s             | 47s             | 38s             |
+| 2          | 45s             | 30s             | 24s             |
+| 4          | 38s             | 21s             | 16s             |
+| 8          | 29s             | 14s             | 10s             |
+| 16         | 22s             | 13s             | 9s              |
+
+<Note>
+  Working end-to-end examples are available in the [`examples/distributed/pyg`](https://github.com/pyg-team/pytorch_geometric/tree/master/examples/distributed/pyg) directory of the PyG repository, including a `partition_graph.py` script for both homogeneous and heterogeneous graphs.
+</Note>
+
+## Further reading
+
+- [Scalable GNNs guide](/guides/scalable-gnns)
+- [PyTorch DDP documentation](https://pytorch.org/docs/stable/notes/ddp.html)
+- [PyTorch RPC documentation](https://pytorch.org/docs/stable/rpc.html)
+- [cuGraph distributed training examples](https://github.com/rapidsai/cugraph-gnn/tree/main/python/cugraph-pyg/cugraph_pyg/examples)

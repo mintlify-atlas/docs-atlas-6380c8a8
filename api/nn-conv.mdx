@@ -1,0 +1,571 @@
+---
+title: "Graph Convolution Layers"
+description: "API reference for all GNN convolution and message passing layers in torch_geometric.nn.conv."
+---
+
+All convolution layers in `torch_geometric.nn.conv` inherit from the `MessagePassing` base class, which implements the general message passing framework. Each layer defines its own `message()`, `aggregate()`, and `update()` logic on top of this foundation.
+
+## MessagePassing Base Class
+
+`MessagePassing` is the abstract base class for all graph convolution operators in PyG. It implements the general form:
+
+```
+x'_i = γ_Θ(x_i, ⊕_{j ∈ N(i)} φ_Θ(x_i, x_j, e_{j,i}))
+```
+
+where `⊕` is a permutation-invariant aggregation function and `γ_Θ`, `φ_Θ` are differentiable functions (e.g., MLPs).
+
+**Constructor parameters:**
+
+<ParamField path="aggr" type="str | list[str] | Aggregation | None" default='"sum"'>
+  The aggregation scheme to use. Accepts string shortcuts (`"sum"`, `"mean"`, `"min"`, `"max"`, `"mul"`), any `torch_geometric.nn.aggr.Aggregation` module, or a list of aggregation strings for multi-aggregation (outputs are concatenated along the last dimension). Set to `None` to implement custom aggregation logic via `aggregate()`.
+</ParamField>
+
+<ParamField path="flow" type="str" default='"source_to_target"'>
+  The flow direction of message passing. Either `"source_to_target"` (messages flow from source to target nodes, standard) or `"target_to_source"` (messages flow in the reverse direction).
+</ParamField>
+
+<ParamField path="node_dim" type="int" default="-2">
+  The axis along which to propagate. Defaults to `-2`, meaning the second-to-last dimension (the node dimension in `[num_nodes, num_features]` tensors).
+</ParamField>
+
+<ParamField path="decomposed_layers" type="int" default="1">
+  The number of feature decomposition layers. Values greater than 1 reduce peak memory usage by slicing feature dimensions during aggregation, which can give 2–3x speedups on CPU for models like GCN or GraphSAGE.
+</ParamField>
+
+**Key methods:**
+
+| Method | Description |
+|--------|-------------|
+| `propagate(edge_index, size, **kwargs)` | Triggers the full message passing pipeline. Calls `message()`, `aggregate()`, and `update()` in sequence. |
+| `message(**kwargs)` | Constructs messages from source nodes to target nodes. Override to implement custom message functions. |
+| `aggregate(inputs, index, ptr, dim_size)` | Aggregates messages from all source nodes for each target node using the configured `aggr` scheme. |
+| `update(aggr_out, **kwargs)` | Updates node embeddings after aggregation. Override to add post-aggregation transformations. |
+| `edge_updater(edge_index, **kwargs)` | Runs a separate forward pass over edges (for edge-feature updates). |
+
+---
+
+## Convolution Layers
+
+<AccordionGroup>
+
+<Accordion title="GCNConv — Graph Convolutional Network">
+
+From ["Semi-supervised Classification with Graph Convolutional Networks"](https://arxiv.org/abs/1609.02907) (Kipf & Welling, 2017). Implements symmetric normalized spectral convolution:
+
+```
+X' = D̂^{-1/2} Â D̂^{-1/2} X Θ
+```
+
+where `Â = A + I` is the adjacency matrix with self-loops and `D̂` is its degree matrix.
+
+**Signature:**
+```python
+GCNConv(in_channels, out_channels, improved=False, cached=False,
+        add_self_loops=None, normalize=True, bias=True, **kwargs)
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input features per node. Use `-1` for lazy initialization (size derived on first forward pass).
+</ParamField>
+
+<ParamField path="out_channels" type="int">
+  Number of output features per node.
+</ParamField>
+
+<ParamField path="improved" type="bool" default="False">
+  If `True`, computes `Â = A + 2I` instead of `A + I`, which increases the influence of the central node.
+</ParamField>
+
+<ParamField path="cached" type="bool" default="False">
+  If `True`, caches the normalized adjacency matrix `D̂^{-1/2} Â D̂^{-1/2}` after the first forward pass. Only use in transductive learning where the graph does not change between calls.
+</ParamField>
+
+<ParamField path="add_self_loops" type="bool | None" default="None">
+  Whether to add self-loops to the input graph. Defaults to `True` when `normalize=True` and `False` otherwise.
+</ParamField>
+
+<ParamField path="normalize" type="bool" default="True">
+  Whether to apply symmetric normalization on-the-fly. If `False`, raw edge weights are used directly.
+</ParamField>
+
+<ParamField path="bias" type="bool" default="True">
+  If `False`, the layer does not learn an additive bias.
+</ParamField>
+
+**Usage:**
+```python
+import torch
+from torch_geometric.nn import GCNConv
+
+conv = GCNConv(in_channels=16, out_channels=32)
+
+# x: [num_nodes, 16], edge_index: [2, num_edges]
+x = conv(x, edge_index)          # [num_nodes, 32]
+
+# Optional edge weights
+x = conv(x, edge_index, edge_weight=edge_weight)
+```
+
+</Accordion>
+
+<Accordion title="GATConv — Graph Attention Network">
+
+From ["Graph Attention Networks"](https://arxiv.org/abs/1710.10903) (Veličković et al., 2018). Computes attention-weighted neighbor aggregation using learned attention coefficients:
+
+```
+x'_i = Σ_{j ∈ N(i) ∪ {i}} α_{i,j} Θ x_j
+```
+
+where `α_{i,j}` are normalized attention coefficients computed via a learned attention mechanism with LeakyReLU nonlinearity.
+
+**Signature:**
+```python
+GATConv(in_channels, out_channels, heads=1, concat=True,
+        negative_slope=0.2, dropout=0.0, add_self_loops=True,
+        edge_dim=None, fill_value='mean', bias=True, residual=False, **kwargs)
+```
+
+<ParamField path="in_channels" type="int | tuple[int, int]">
+  Size of each input sample. A tuple `(F_s, F_t)` specifies separate source and target dimensionalities for bipartite graphs.
+</ParamField>
+
+<ParamField path="out_channels" type="int">
+  Size of each output sample (per attention head).
+</ParamField>
+
+<ParamField path="heads" type="int" default="1">
+  Number of parallel attention heads.
+</ParamField>
+
+<ParamField path="concat" type="bool" default="True">
+  If `True`, output from all heads is concatenated (`out_channels * heads` features). If `False`, outputs are averaged.
+</ParamField>
+
+<ParamField path="negative_slope" type="float" default="0.2">
+  LeakyReLU negative slope for the attention mechanism.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability applied to normalized attention coefficients during training.
+</ParamField>
+
+<ParamField path="add_self_loops" type="bool" default="True">
+  Whether to add self-loops to the input graph before computing attention.
+</ParamField>
+
+<ParamField path="edge_dim" type="int | None" default="None">
+  Dimensionality of edge features. If set, edge features are incorporated into the attention computation.
+</ParamField>
+
+<ParamField path="residual" type="bool" default="False">
+  If `True`, adds a learnable skip connection from input to output.
+</ParamField>
+
+<ParamField path="bias" type="bool" default="True">
+  If `False`, the layer does not learn an additive bias.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import GATConv
+
+# 8 attention heads, features concatenated
+conv = GATConv(in_channels=16, out_channels=8, heads=8, concat=True)
+x = conv(x, edge_index)  # [num_nodes, 64]
+
+# With edge features
+conv = GATConv(16, 8, heads=4, edge_dim=3)
+x = conv(x, edge_index, edge_attr=edge_attr)  # [num_nodes, 32]
+
+# Return attention weights
+x, (edge_index_out, attn_weights) = conv(x, edge_index,
+                                          return_attention_weights=True)
+```
+
+</Accordion>
+
+<Accordion title="SAGEConv — GraphSAGE Convolution">
+
+From ["Inductive Representation Learning on Large Graphs"](https://arxiv.org/abs/1706.02216) (Hamilton et al., 2017). Aggregates neighbor features and concatenates with the central node representation:
+
+```
+x'_i = W_1 x_i + W_2 · mean_{j ∈ N(i)} x_j
+```
+
+**Signature:**
+```python
+SAGEConv(in_channels, out_channels, aggr='mean', normalize=False,
+         root_weight=True, project=False, bias=True, **kwargs)
+```
+
+<ParamField path="in_channels" type="int | tuple[int, int]">
+  Number of input features. A tuple specifies separate source and target sizes for bipartite graphs.
+</ParamField>
+
+<ParamField path="out_channels" type="int">
+  Number of output features per node.
+</ParamField>
+
+<ParamField path="aggr" type="str | Aggregation" default='"mean"'>
+  Aggregation scheme for neighbor features. Any `torch_geometric.nn.aggr` aggregation is supported, including `"mean"`, `"max"`, and `"lstm"`.
+</ParamField>
+
+<ParamField path="normalize" type="bool" default="False">
+  If `True`, applies L2 normalization to the output: `x'_i / ||x'_i||_2`.
+</ParamField>
+
+<ParamField path="root_weight" type="bool" default="True">
+  If `False`, does not add the transformed root node feature `W_1 x_i` to the aggregated output.
+</ParamField>
+
+<ParamField path="project" type="bool" default="False">
+  If `True`, applies a linear transformation with activation to neighbor features before aggregation (as in Eq. 3 of the original paper).
+</ParamField>
+
+<ParamField path="bias" type="bool" default="True">
+  If `False`, the layer does not learn an additive bias.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import SAGEConv
+
+conv = SAGEConv(in_channels=16, out_channels=32, aggr='mean')
+x = conv(x, edge_index)  # [num_nodes, 32]
+
+# Bipartite graph
+conv = SAGEConv((16, 8), out_channels=32)
+x_target = conv((x_src, x_dst), edge_index)  # [num_target_nodes, 32]
+```
+
+</Accordion>
+
+<Accordion title="GINConv — Graph Isomorphism Network">
+
+From ["How Powerful are Graph Neural Networks?"](https://arxiv.org/abs/1810.00826) (Xu et al., 2019). Achieves the same discriminative power as the Weisfeiler-Lehman graph isomorphism test:
+
+```
+x'_i = h_Θ((1 + ε) · x_i + Σ_{j ∈ N(i)} x_j)
+```
+
+where `h_Θ` is a learnable MLP passed as an argument.
+
+**Signature:**
+```python
+GINConv(nn, eps=0.0, train_eps=False, **kwargs)
+```
+
+<ParamField path="nn" type="torch.nn.Module">
+  A neural network `h_Θ` that maps node features from `[-1, in_channels]` to `[-1, out_channels]`. Typically defined as a `torch.nn.Sequential` with linear layers and activations.
+</ParamField>
+
+<ParamField path="eps" type="float" default="0.0">
+  Initial value of the `ε` parameter that weights the central node's own features.
+</ParamField>
+
+<ParamField path="train_eps" type="bool" default="False">
+  If `True`, `ε` becomes a learnable parameter. If `False`, `ε` is a fixed buffer.
+</ParamField>
+
+**Usage:**
+```python
+import torch.nn as nn
+from torch_geometric.nn import GINConv
+
+mlp = nn.Sequential(
+    nn.Linear(16, 32),
+    nn.ReLU(),
+    nn.Linear(32, 32),
+)
+conv = GINConv(nn=mlp, eps=0.0, train_eps=True)
+x = conv(x, edge_index)  # [num_nodes, 32]
+```
+
+</Accordion>
+
+<Accordion title="GATv2Conv — Graph Attention Network v2">
+
+From ["How Attentive are Graph Attention Networks?"](https://arxiv.org/abs/2105.14491) (Brody et al., 2022). Fixes the static attention problem in GATConv by applying the non-linearity after concatenating source and target node features, enabling truly dynamic attention:
+
+```
+α_{i,j} = softmax(a^T LeakyReLU(Θ_s x_i + Θ_t x_j))
+```
+
+**Signature:**
+```python
+GATv2Conv(in_channels, out_channels, heads=1, concat=True,
+          negative_slope=0.2, dropout=0.0, add_self_loops=True,
+          edge_dim=None, fill_value='mean', bias=True,
+          share_weights=False, residual=False, **kwargs)
+```
+
+<ParamField path="in_channels" type="int | tuple[int, int]">
+  Size of each input sample. A tuple allows bipartite graphs with different source and target sizes.
+</ParamField>
+
+<ParamField path="out_channels" type="int">
+  Size of each output sample (per head).
+</ParamField>
+
+<ParamField path="heads" type="int" default="1">
+  Number of multi-head attentions.
+</ParamField>
+
+<ParamField path="concat" type="bool" default="True">
+  If `True`, multi-head outputs are concatenated; otherwise averaged.
+</ParamField>
+
+<ParamField path="share_weights" type="bool" default="False">
+  If `True`, the same transformation matrix `Θ` is used for both source and target node feature projections.
+</ParamField>
+
+<ParamField path="negative_slope" type="float" default="0.2">
+  LeakyReLU negative slope angle.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability on attention coefficients.
+</ParamField>
+
+<ParamField path="edge_dim" type="int | None" default="None">
+  Optional edge feature dimensionality. Edge features are incorporated into the attention mechanism.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import GATv2Conv
+
+conv = GATv2Conv(in_channels=16, out_channels=8, heads=4)
+x = conv(x, edge_index)  # [num_nodes, 32]
+```
+
+</Accordion>
+
+<Accordion title="TransformerConv — Graph Transformer">
+
+From ["Masked Label Prediction: Unified Message Passing Model for Semi-Supervised Classification"](https://arxiv.org/abs/2009.03509) (Shi et al., 2020). Applies multi-head dot-product attention as the message passing aggregation:
+
+```
+x'_i = W_1 x_i + Σ_{j ∈ N(i)} α_{i,j} W_2 x_j
+α_{i,j} = softmax((W_3 x_i)^T (W_4 x_j) / √d)
+```
+
+**Signature:**
+```python
+TransformerConv(in_channels, out_channels, heads=1, concat=True,
+               beta=False, dropout=0.0, edge_dim=None,
+               bias=True, root_weight=True, **kwargs)
+```
+
+<ParamField path="in_channels" type="int | tuple[int, int]">
+  Size of each input sample. A tuple enables bipartite message passing.
+</ParamField>
+
+<ParamField path="out_channels" type="int">
+  Size of each output sample (per head).
+</ParamField>
+
+<ParamField path="heads" type="int" default="1">
+  Number of parallel attention heads.
+</ParamField>
+
+<ParamField path="concat" type="bool" default="True">
+  If `True`, concatenate outputs across heads; otherwise average them.
+</ParamField>
+
+<ParamField path="beta" type="bool" default="False">
+  If `True`, combines aggregated neighborhood information and root node features via a learned gate: `x'_i = β_i W_1 x_i + (1 - β_i) m_i`.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability on attention weights.
+</ParamField>
+
+<ParamField path="edge_dim" type="int | None" default="None">
+  If set, edge features of the given dimensionality are incorporated into the key and value computations.
+</ParamField>
+
+<ParamField path="root_weight" type="bool" default="True">
+  If `False`, disables the skip connection from root node features.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import TransformerConv
+
+conv = TransformerConv(in_channels=16, out_channels=8, heads=4,
+                       beta=True, dropout=0.1)
+x = conv(x, edge_index)  # [num_nodes, 32]
+
+# With edge features
+conv = TransformerConv(16, 8, heads=4, edge_dim=4)
+x = conv(x, edge_index, edge_attr=edge_attr)
+```
+
+</Accordion>
+
+<Accordion title="HGTConv — Heterogeneous Graph Transformer">
+
+From ["Heterogeneous Graph Transformer"](https://arxiv.org/abs/2003.01332) (Hu et al., 2020). Designed for heterogeneous graphs with multiple node and edge types. Uses type-specific projection matrices and attention mechanisms:
+
+**Signature:**
+```python
+HGTConv(in_channels, out_channels, metadata, heads=1, **kwargs)
+```
+
+<ParamField path="in_channels" type="int | dict[str, int]">
+  Size of each input sample per node type. Pass a `dict` mapping node type names to feature sizes, or a single `int` to use the same size for all node types. Use `-1` for lazy initialization.
+</ParamField>
+
+<ParamField path="out_channels" type="int">
+  Size of each output sample. Must be divisible by `heads`.
+</ParamField>
+
+<ParamField path="metadata" type="tuple[list[str], list[tuple[str, str, str]]]">
+  The metadata of the heterogeneous graph: a tuple of `(node_types, edge_types)`. Each edge type is a triplet `(src_type, relation, dst_type)`. Obtained via `data.metadata()`.
+</ParamField>
+
+<ParamField path="heads" type="int" default="1">
+  Number of multi-head-attentions. `out_channels` must be divisible by `heads`.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import HGTConv
+
+# data is a HeteroData object
+conv = HGTConv(
+    in_channels={'author': 4, 'paper': 8},
+    out_channels=16,
+    metadata=data.metadata(),
+    heads=2,
+)
+x_dict = conv(data.x_dict, data.edge_index_dict)
+```
+
+</Accordion>
+
+<Accordion title="GPSConv — General, Powerful, Scalable Graph Transformer">
+
+From ["Recipe for a General, Powerful, Scalable Graph Transformer"](https://arxiv.org/abs/2205.12454) (Rampášek et al., 2022). Combines a local MPNN with a global attention mechanism in a single layer. Requires positional/structural encodings to be added to node features as a preprocessing step.
+
+**Signature:**
+```python
+GPSConv(channels, conv, heads=1, dropout=0.0, act='relu',
+        act_kwargs=None, norm='batch_norm', norm_kwargs=None,
+        attn_type='multihead', attn_kwargs=None)
+```
+
+<ParamField path="channels" type="int">
+  Size of each input sample. Input dimensionality must be consistent across the local MPNN and global attention layers.
+</ParamField>
+
+<ParamField path="conv" type="MessagePassing | None">
+  The local message passing layer (e.g., `GCNConv`, `GINConv`, `PNAConv`). If `None`, only the global attention mechanism is used.
+</ParamField>
+
+<ParamField path="heads" type="int" default="1">
+  Number of heads for the global multi-head attention module.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability on intermediate embeddings.
+</ParamField>
+
+<ParamField path="act" type="str | Callable" default='"relu"'>
+  Non-linear activation function to use in the feedforward network.
+</ParamField>
+
+<ParamField path="norm" type="str | None" default='"batch_norm"'>
+  Normalization function applied after each sub-layer. Defaults to batch normalization.
+</ParamField>
+
+<ParamField path="attn_type" type="str" default='"multihead"'>
+  Global attention type: `"multihead"` (standard PyTorch multi-head attention) or `"performer"` (linear attention approximation).
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import GPSConv, GINConv
+import torch.nn as nn
+
+local_conv = GINConv(nn.Sequential(
+    nn.Linear(64, 64), nn.ReLU(), nn.Linear(64, 64)
+))
+
+gps_layer = GPSConv(
+    channels=64,
+    conv=local_conv,
+    heads=4,
+    dropout=0.1,
+    attn_type='multihead',
+)
+
+# x includes positional encodings, batch is the graph batch vector
+x = gps_layer(x, edge_index, batch)
+```
+
+</Accordion>
+
+<Accordion title="RGCNConv — Relational Graph Convolutional Network">
+
+From ["Modeling Relational Data with Graph Convolutional Networks"](https://arxiv.org/abs/1703.06103) (Schlichtkrull et al., 2018). Extends GCN to heterogeneous graphs with multiple edge types (relations):
+
+```
+x'_i = Θ_root · x_i + Σ_{r ∈ R} Σ_{j ∈ N_r(i)} (1 / |N_r(i)|) Θ_r · x_j
+```
+
+**Signature:**
+```python
+RGCNConv(in_channels, out_channels, num_relations,
+         num_bases=None, num_blocks=None, aggr='mean',
+         root_weight=True, is_sorted=False, bias=True, **kwargs)
+```
+
+<ParamField path="in_channels" type="int | tuple[int, int]">
+  Size of each input sample. A tuple corresponds to source and target dimensionalities.
+</ParamField>
+
+<ParamField path="out_channels" type="int">
+  Size of each output sample.
+</ParamField>
+
+<ParamField path="num_relations" type="int">
+  Number of distinct edge types (relations).
+</ParamField>
+
+<ParamField path="num_bases" type="int | None" default="None">
+  If set, uses basis decomposition regularization with `num_bases` basis weight matrices. Reduces parameter count when the number of relations is large.
+</ParamField>
+
+<ParamField path="num_blocks" type="int | None" default="None">
+  If set, uses block-diagonal decomposition regularization. Cannot be used together with `num_bases`.
+</ParamField>
+
+<ParamField path="aggr" type="str" default='"mean"'>
+  Aggregation scheme: `"add"`, `"mean"`, or `"max"`.
+</ParamField>
+
+<ParamField path="root_weight" type="bool" default="True">
+  If `False`, does not add the root node transformation `Θ_root · x_i`.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import RGCNConv
+
+conv = RGCNConv(
+    in_channels=16,
+    out_channels=32,
+    num_relations=4,
+    num_bases=2,   # basis decomposition
+)
+
+# edge_type: [num_edges] — integer relation IDs in [0, num_relations)
+x = conv(x, edge_index, edge_type=edge_type)  # [num_nodes, 32]
+```
+
+</Accordion>
+
+</AccordionGroup>

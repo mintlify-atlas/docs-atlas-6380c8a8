@@ -1,0 +1,541 @@
+---
+title: "Explainability"
+description: "API reference for GNN explainability classes in torch_geometric.explain."
+---
+
+The `torch_geometric.explain` module provides a unified interface for explaining the predictions of any GNN model. Explanations identify which nodes, edges, and node features contribute most to a particular model output, making GNN behavior more transparent and trustworthy.
+
+```python
+from torch_geometric.explain import Explainer, GNNExplainer, ModelConfig
+```
+
+The entry point is always the `Explainer` class. You configure it with an explanation algorithm, a description of your model's output format, and the type of masks to produce.
+
+---
+
+## Explainer
+
+The `Explainer` class wraps your trained GNN and coordinates the explanation algorithm, masking strategy, and optional thresholding into a single callable.
+
+```python
+from torch_geometric.explain import Explainer, GNNExplainer, ModelConfig
+
+explainer = Explainer(
+    model=model,
+    algorithm=GNNExplainer(epochs=200, lr=0.01),
+    explanation_type='model',
+    node_mask_type='attributes',
+    edge_mask_type='object',
+    model_config=ModelConfig(
+        mode='multiclass_classification',
+        task_level='node',
+        return_type='log_probs',
+    ),
+)
+
+# Explain the prediction for node index 10
+explanation = explainer(x, edge_index, index=10)
+
+print(explanation.node_mask)  # [num_nodes, num_features]
+print(explanation.edge_mask)  # [num_edges]
+```
+
+### Constructor
+
+```python
+Explainer(
+    model,
+    algorithm,
+    explanation_type,
+    model_config,
+    node_mask_type=None,
+    edge_mask_type=None,
+    threshold_config=None,
+)
+```
+
+<ParamField path="model" type="torch.nn.Module">
+  The trained GNN model to explain. The model is not modified.
+</ParamField>
+<ParamField path="algorithm" type="ExplainerAlgorithm">
+  The explanation algorithm instance. See [Algorithms](#algorithms) below.
+</ParamField>
+<ParamField path="explanation_type" type="'model' or 'phenomenon'">
+  Controls what the explanation targets:
+  - `'model'` — explains why the model produces a specific output. The target label is inferred automatically from the model's prediction.
+  - `'phenomenon'` — explains why the true label is what it is. You must provide the `target` tensor when calling the explainer.
+</ParamField>
+<ParamField path="model_config" type="ModelConfig">
+  Describes the model's output format. Required. See [ModelConfig](#modelconfig) below.
+</ParamField>
+<ParamField path="node_mask_type" type="'object' or 'attributes' or 'common_attributes' or None">
+  The type of node mask to produce:
+  - `None` — no node mask is computed.
+  - `'object'` — a scalar importance score per node, shape `[num_nodes, 1]`.
+  - `'attributes'` — an importance score per feature per node, shape `[num_nodes, num_features]`.
+  - `'common_attributes'` — one importance score per feature shared across all nodes, shape `[1, num_features]`.
+</ParamField>
+<ParamField path="edge_mask_type" type="'object' or None">
+  The type of edge mask to produce. Only `'object'` (a scalar per edge) or `None` are supported.
+</ParamField>
+<ParamField path="threshold_config" type="ThresholdConfig, optional">
+  Optional thresholding to binarize or sparsify masks after they are computed. See [ThresholdConfig](#thresholdconfig) below.
+</ParamField>
+
+### `__call__`
+
+```python
+explanation = explainer(
+    x,
+    edge_index,
+    target=None,
+    index=None,
+    **kwargs,
+)
+```
+
+Runs the explanation algorithm and returns an `Explanation` object.
+
+<ParamField path="x" type="Tensor or dict[str, Tensor]">
+  Node feature matrix of shape `[num_nodes, num_features]` for homogeneous graphs, or a dictionary mapping node types to feature tensors for heterogeneous graphs.
+</ParamField>
+<ParamField path="edge_index" type="Tensor or dict[tuple, Tensor]">
+  Graph connectivity in COO format, shape `[2, num_edges]`, or a dictionary of edge types for heterogeneous graphs.
+</ParamField>
+<ParamField path="target" type="Tensor, optional">
+  Ground-truth labels required when `explanation_type='phenomenon'`. Must be provided with `torch.no_grad()` to avoid double-backward errors.
+</ParamField>
+<ParamField path="index" type="int or Tensor, optional">
+  The node (or edge/graph) index to explain. Pass a single integer or a tensor of indices. When `None`, all outputs are explained simultaneously.
+</ParamField>
+
+---
+
+## ModelConfig
+
+`ModelConfig` describes how your GNN's output is structured. The explainer uses this to correctly interpret model predictions and compute losses.
+
+```python
+from torch_geometric.explain import ModelConfig
+
+model_config = ModelConfig(
+    mode='multiclass_classification',
+    task_level='node',
+    return_type='log_probs',
+)
+```
+
+### Constructor
+
+```python
+ModelConfig(mode, task_level, return_type=None)
+```
+
+<ParamField path="mode" type="str">
+  The prediction mode of the model:
+  - `'binary_classification'` — single-output binary classifier. Return type must be `'raw'` or `'probs'`.
+  - `'multiclass_classification'` — multi-class classifier with one logit or probability per class.
+  - `'regression'` — real-valued output. Return type is automatically set to `'raw'`.
+</ParamField>
+<ParamField path="task_level" type="str">
+  The granularity of the model's predictions:
+  - `'node'` — one prediction per node.
+  - `'edge'` — one prediction per edge.
+  - `'graph'` — one prediction per graph.
+</ParamField>
+<ParamField path="return_type" type="str, optional">
+  The format of the model's output values:
+  - `'raw'` — unnormalized logits.
+  - `'probs'` — probabilities in `[0, 1]`.
+  - `'log_probs'` — log-probabilities (output of `log_softmax`).
+
+  For `mode='regression'`, this is always `'raw'`. For `mode='binary_classification'`, must be `'raw'` or `'probs'`.
+</ParamField>
+
+---
+
+## ThresholdConfig
+
+`ThresholdConfig` controls optional post-processing applied to the raw masks returned by the explanation algorithm.
+
+```python
+from torch_geometric.explain.config import ThresholdConfig
+
+# Keep only the top-10 most important edges
+threshold = ThresholdConfig(threshold_type='topk', value=10)
+
+explainer = Explainer(..., threshold_config=threshold)
+```
+
+### Constructor
+
+```python
+ThresholdConfig(threshold_type, value)
+```
+
+<ParamField path="threshold_type" type="str">
+  How to threshold the mask:
+  - `'hard'` — set all values below `value` to `0`, keep others unchanged. `value` must be in `[0, 1]`.
+  - `'topk'` — keep only the top-`value` elements; set all others to `0`. `value` must be a positive integer.
+  - `'topk_hard'` — same as `'topk'`, but kept values are set to `1` instead of their original scores.
+</ParamField>
+<ParamField path="value" type="int or float">
+  The threshold value. Interpretation depends on `threshold_type`.
+</ParamField>
+
+---
+
+## Algorithms
+
+<AccordionGroup>
+
+  <Accordion title="GNNExplainer">
+
+    The original GNN-Explainer algorithm from [Ying et al. (NeurIPS 2019)](https://arxiv.org/abs/1903.03894). It learns continuous soft masks over nodes and edges by optimizing them with gradient descent on a mutual information objective.
+
+    ```python
+    from torch_geometric.explain import Explainer, GNNExplainer, ModelConfig
+
+    explainer = Explainer(
+        model=model,
+        algorithm=GNNExplainer(epochs=200, lr=0.01),
+        explanation_type='model',
+        node_mask_type='attributes',
+        edge_mask_type='object',
+        model_config=ModelConfig(
+            mode='multiclass_classification',
+            task_level='node',
+            return_type='log_probs',
+        ),
+    )
+
+    explanation = explainer(x, edge_index, index=42)
+    ```
+
+    ### Constructor
+
+    ```python
+    GNNExplainer(epochs=100, lr=0.01, **kwargs)
+    ```
+
+    <ParamField path="epochs" type="int">
+      Number of gradient-descent optimization steps for each explanation. Higher values yield more refined masks at the cost of runtime. Default: `100`.
+    </ParamField>
+    <ParamField path="lr" type="float">
+      Learning rate for the Adam optimizer used internally. Default: `0.01`.
+    </ParamField>
+    <ParamField path="**kwargs" type="float, optional">
+      Coefficients to override loss term weights. Supported keys: `edge_size` (sparsity penalty on edge mask, default `0.005`), `node_feat_size` (sparsity penalty on node feature mask, default `1.0`), `edge_ent` (entropy regularizer weight for edge mask, default `1.0`), `node_feat_ent` (entropy regularizer weight for node feature mask, default `0.1`).
+    </ParamField>
+
+    <Note>
+      The `edge_size` coefficient is multiplied by the number of nodes at every iteration. If your dataset has unusually high average node degree compared to the benchmarks in the original paper, consider reducing this value to prevent over-sparse explanations.
+    </Note>
+
+  </Accordion>
+
+  <Accordion title="CaptumExplainer">
+
+    Wraps [Captum](https://captum.ai) attribution methods to produce node-feature importance scores. Requires the `captum` package (`pip install captum`).
+
+    ```python
+    from torch_geometric.explain import Explainer, CaptumExplainer, ModelConfig
+
+    explainer = Explainer(
+        model=model,
+        algorithm=CaptumExplainer('IntegratedGradients'),
+        explanation_type='model',
+        node_mask_type='attributes',
+        model_config=ModelConfig(
+            mode='multiclass_classification',
+            task_level='node',
+            return_type='raw',
+        ),
+    )
+
+    explanation = explainer(x, edge_index, index=42)
+    ```
+
+    ### Constructor
+
+    ```python
+    CaptumExplainer(attribution_method, **kwargs)
+    ```
+
+    <ParamField path="attribution_method" type="str or captum.attr class">
+      The Captum attribution method to use. Accepted string values:
+      - `'IntegratedGradients'`
+      - `'Saliency'`
+      - `'InputXGradient'`
+      - `'Deconvolution'`
+      - `'ShapleyValueSampling'`
+      - `'GuidedBackprop'`
+    </ParamField>
+    <ParamField path="**kwargs">
+      Additional keyword arguments forwarded to the Captum attribution method's `attribute()` call.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="AttentionExplainer">
+
+    Derives edge importance directly from the attention coefficients of attention-based GNN layers such as `GATConv`, `GATv2Conv`, or `TransformerConv`. No additional optimization is performed — this method is fast and interpretable but limited to models that produce attention weights.
+
+    ```python
+    from torch_geometric.explain import Explainer, AttentionExplainer, ModelConfig
+
+    explainer = Explainer(
+        model=gat_model,  # must use attention-based convolutions
+        algorithm=AttentionExplainer(reduce='max'),
+        explanation_type='model',
+        edge_mask_type='object',
+        model_config=ModelConfig(
+            mode='multiclass_classification',
+            task_level='node',
+            return_type='log_probs',
+        ),
+    )
+
+    explanation = explainer(x, edge_index, index=42)
+    ```
+
+    ### Constructor
+
+    ```python
+    AttentionExplainer(reduce='max')
+    ```
+
+    <ParamField path="reduce" type="str">
+      How to aggregate attention scores across multiple layers and attention heads: `'max'`, `'mean'`, `'min'`, or `'sum'`. Default: `'max'`.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="PGExplainer">
+
+    A parametric explainer from [Luo et al. (NeurIPS 2020)](https://arxiv.org/abs/2011.04573) that trains a separate MLP to predict edge masks. Unlike `GNNExplainer`, `PGExplainer` is **inductive** — once trained it can explain new graphs without re-optimizing. Requires a separate training phase.
+
+    ```python
+    from torch_geometric.explain import Explainer, PGExplainer, ModelConfig
+
+    explainer = Explainer(
+        model=model,
+        algorithm=PGExplainer(epochs=30, lr=0.003),
+        explanation_type='phenomenon',
+        edge_mask_type='object',
+        model_config=ModelConfig(
+            mode='multiclass_classification',
+            task_level='node',
+            return_type='raw',
+        ),
+    )
+
+    # Training phase (required before inference)
+    for epoch in range(30):
+        for data in train_loader:
+            loss = explainer.algorithm.train(
+                explainer, model, data.x, data.edge_index,
+                target=data.y,
+            )
+
+    # Inference
+    explanation = explainer(x, edge_index, target=y, index=42)
+    ```
+
+    ### Constructor
+
+    ```python
+    PGExplainer(epochs=30, lr=0.003, **kwargs)
+    ```
+
+    <ParamField path="epochs" type="int">
+      Number of epochs to train the parametric mask predictor. Default: `30`.
+    </ParamField>
+    <ParamField path="lr" type="float">
+      Learning rate for the training optimizer. Default: `0.003`.
+    </ParamField>
+
+  </Accordion>
+
+</AccordionGroup>
+
+---
+
+## Explanation object
+
+`Explainer.__call__` returns an `Explanation` instance (a subclass of `torch_geometric.data.Data`) that holds the computed masks alongside the original graph data.
+
+```python
+explanation = explainer(x, edge_index, index=42)
+
+# Access masks
+print(explanation.node_mask)   # Tensor [num_nodes, num_features] or [num_nodes, 1]
+print(explanation.edge_mask)   # Tensor [num_edges]
+
+# Access original graph data copied into the explanation
+print(explanation.x)           # Node features
+print(explanation.edge_index)  # Edge connectivity
+
+# Threshold masks and extract the important subgraph
+sub = explanation.threshold('topk', value=20).get_explanation_subgraph()
+```
+
+### Methods
+
+#### `get_explanation_subgraph()`
+
+Returns a new `Explanation` containing only the nodes and edges with non-zero attribution. Equivalent to applying a hard mask at `0` to both `node_mask` and `edge_mask` and extracting the induced subgraph.
+
+#### `get_complement_subgraph()`
+
+Returns the complementary subgraph — all nodes and edges that received zero attribution. Useful for computing fidelity metrics.
+
+#### `threshold(threshold_type, value)`
+
+Returns a copy of the explanation with masks post-processed according to `ThresholdConfig(threshold_type, value)`. Does not modify the original object.
+
+#### `visualize_graph(path=None, backend=None, node_labels=None)`
+
+Draws the explanation graph with edge opacity scaled to `edge_mask` importance. Saves to `path` if provided; otherwise displays interactively. Requires either `graphviz` or `networkx` with `matplotlib`.
+
+<ParamField path="path" type="str, optional">
+  File path to save the visualization (e.g., `'explanation.png'`). When `None`, the plot is shown interactively.
+</ParamField>
+<ParamField path="backend" type="'graphviz' or 'networkx', optional">
+  Visualization backend. When `None`, PyG picks the best available option.
+</ParamField>
+
+#### `visualize_feature_importance(path=None, feat_labels=None, top_k=None)`
+
+Creates a horizontal bar chart of aggregated node feature importances (sum of `node_mask` across all nodes). Requires `node_mask_type='attributes'` or `'common_attributes'`.
+
+<ParamField path="path" type="str, optional">
+  File path to save the chart. When `None`, the chart is shown interactively.
+</ParamField>
+<ParamField path="feat_labels" type="list[str], optional">
+  Human-readable names for each feature dimension.
+</ParamField>
+<ParamField path="top_k" type="int, optional">
+  When set, only the top-`k` most important features are shown.
+</ParamField>
+
+---
+
+## Explanation evaluation metrics
+
+<AccordionGroup>
+
+  <Accordion title="fidelity">
+
+    Measures how faithfully the explanation subgraph captures the model's reasoning, as defined in [Yuan et al. (2022)](https://arxiv.org/abs/2206.09677). Returns a `(fidelity_plus, fidelity_minus)` tuple of floats.
+
+    - **fidelity+** (`fid_plus`): How much the prediction changes when the explanation subgraph is *removed*. High values indicate the explanation correctly identifies important structure.
+    - **fidelity-** (`fid_minus`): How much the prediction changes when *only* the explanation subgraph is used. High values indicate the subgraph alone is sufficient.
+
+    ```python
+    from torch_geometric.explain.metric import fidelity
+
+    fid_plus, fid_minus = fidelity(explainer, explanation)
+    print(f'Fidelity+: {fid_plus:.4f}  Fidelity-: {fid_minus:.4f}')
+    ```
+
+    <ParamField path="explainer" type="Explainer">
+      The configured `Explainer` instance.
+    </ParamField>
+    <ParamField path="explanation" type="Explanation">
+      The explanation to evaluate.
+    </ParamField>
+
+    <Note>
+      `fidelity` is only defined for classification models. Calling it with `mode='regression'` raises a `ValueError`.
+    </Note>
+
+  </Accordion>
+
+  <Accordion title="unfaithfulness">
+
+    Measures how much the model's output distribution changes when the masked features are substituted back in, as described in [Agarwal et al. (2022)](https://arxiv.org/abs/2208.09339). Lower values indicate a more faithful explanation.
+
+    The metric is defined as:
+
+    ```
+    GEF(y, y_hat) = 1 - exp(-KL(y || y_hat))
+    ```
+
+    where `y` is the original prediction distribution and `y_hat` is the prediction from the masked graph.
+
+    ```python
+    from torch_geometric.explain.metric import unfaithfulness
+
+    score = unfaithfulness(explainer, explanation)
+    print(f'Unfaithfulness: {score:.4f}')  # 0 is perfectly faithful
+    ```
+
+    <ParamField path="explainer" type="Explainer">
+      The configured `Explainer` instance.
+    </ParamField>
+    <ParamField path="explanation" type="Explanation">
+      The explanation to evaluate.
+    </ParamField>
+    <ParamField path="top_k" type="int, optional">
+      When set, only the top-`k` features identified by the explanation are kept unmasked. Cannot be used with `node_mask_type='object'`.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="fidelity_curve_auc">
+
+    Computes the area under the fidelity curve by sweeping threshold values. Provides a threshold-independent summary of explanation quality combining fidelity+ and fidelity-.
+
+    ```python
+    from torch_geometric.explain.metric import fidelity_curve_auc
+
+    auc = fidelity_curve_auc(explainer, explanation, fidelity_fn=fidelity)
+    print(f'Fidelity AUC: {auc:.4f}')
+    ```
+
+    <ParamField path="explainer" type="Explainer">
+      The configured `Explainer` instance.
+    </ParamField>
+    <ParamField path="explanation" type="Explanation">
+      The explanation to evaluate.
+    </ParamField>
+    <ParamField path="fidelity_fn" type="Callable">
+      The fidelity function to use (typically `fidelity` from the same module).
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="groundtruth_metrics">
+
+    Compares a predicted explanation mask against a ground-truth mask using standard binary classification metrics. Useful for synthetic benchmarks (e.g., BA-Shapes, Tree-Cycles) where the ground-truth explanation is known.
+
+    ```python
+    from torch_geometric.explain.metric import groundtruth_metrics
+
+    acc, recall, precision, f1, auroc = groundtruth_metrics(
+        pred_mask=explanation.edge_mask,
+        target_mask=data.ground_truth_mask,
+        metrics=['accuracy', 'recall', 'precision', 'f1_score', 'auroc'],
+        threshold=0.5,
+    )
+    ```
+
+    <ParamField path="pred_mask" type="Tensor">
+      The explanation mask predicted by the algorithm (continuous scores in `[0, 1]`).
+    </ParamField>
+    <ParamField path="target_mask" type="Tensor">
+      The binary ground-truth mask of the same shape.
+    </ParamField>
+    <ParamField path="metrics" type="str or list[str], optional">
+      Metrics to compute. Supported values: `'accuracy'`, `'recall'`, `'precision'`, `'f1_score'`, `'auroc'`. Defaults to all five.
+    </ParamField>
+    <ParamField path="threshold" type="float">
+      Binarization threshold applied to both `pred_mask` and `target_mask`. Default: `0.5`.
+    </ParamField>
+
+    Returns a single float when one metric is requested, or a tuple of floats when multiple are requested.
+
+  </Accordion>
+
+</AccordionGroup>

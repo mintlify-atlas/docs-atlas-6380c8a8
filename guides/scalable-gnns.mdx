@@ -1,0 +1,305 @@
+---
+title: "Scalable GNN Training"
+description: "Training GNNs on large graphs with millions of nodes using mini-batch sampling strategies."
+---
+
+Standard GNN training on large graphs requires holding the full node feature matrix and adjacency in memory during the forward pass. For graphs with millions of nodes this becomes infeasible. This guide covers the three most common mini-batch sampling strategies in PyG: neighbor sampling, cluster-based batching, and GraphSAINT subgraph sampling.
+
+## The challenge of full-batch training
+
+In a full-batch GNN, every forward pass processes the entire graph:
+
+```python
+# Full-batch: works only if the graph fits in GPU memory
+out = model(data.x, data.edge_index)
+loss = criterion(out[data.train_mask], data.y[data.train_mask])
+```
+
+This has two problems at scale:
+
+1. **Memory**: The feature matrix and all intermediate activations must fit on the GPU simultaneously
+2. **Neighbor explosion**: Each node's $L$-hop neighborhood grows exponentially as $O(k^L)$, so a 2-layer GNN touching 1000 seed nodes can require tens of millions of node lookups
+
+Mini-batch sampling controls both problems by constructing smaller representative subgraphs.
+
+## NeighborLoader
+
+`NeighborLoader` implements the neighbor sampling strategy from [Hamilton et al. (2017)](https://arxiv.org/abs/1706.02216). Starting from a set of *seed nodes*, it recursively samples a fixed number of neighbors per hop, bounding the subgraph size.
+
+```python
+from torch_geometric.loader import NeighborLoader
+
+loader = NeighborLoader(
+    data,
+    num_neighbors=[25, 10],   # Sample 25 neighbors in hop 1, 10 in hop 2
+    batch_size=1024,           # Number of seed nodes per batch
+    input_nodes=data.train_mask,  # Only use training nodes as seeds
+    shuffle=True,
+)
+```
+
+### How `num_neighbors` works
+
+`num_neighbors` is a list where index `i` controls how many neighbors to sample at hop `i + 1`:
+
+- `[25, 10]` — in a 2-layer GNN: 25 neighbors per seed node, then 10 neighbors for each of those
+- Maximum subgraph size per seed node: $25 \times 10 = 250$ nodes (before deduplication)
+- Contrast with full-batch: without sampling, the 2-hop neighborhood of one node can be the entire graph
+
+The loader returns `Data` objects with relabelled indices. The first `batch_size` nodes in each batch are the seed nodes:
+
+```python
+batch = next(iter(loader))
+
+# Seed nodes: first batch_size entries
+seed_nodes = batch.n_id[:batch.batch_size]
+
+# batch.edge_index contains the sampled subgraph with local indices
+# batch.n_id maps local indices back to global node ids
+print(f'Batch size: {batch.batch_size}')
+print(f'Sampled nodes: {batch.num_nodes}')
+print(f'Sampled edges: {batch.num_edges}')
+```
+
+### Training loop with NeighborLoader
+
+```python
+import torch
+import torch.nn.functional as F
+from torch_geometric.datasets import Planetoid
+from torch_geometric.loader import NeighborLoader
+from torch_geometric.nn import GraphSAGE
+
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+data = Planetoid(root='/tmp/Cora', name='Cora')[0]
+
+train_loader = NeighborLoader(
+    data,
+    num_neighbors=[25, 10],
+    batch_size=256,
+    input_nodes=data.train_mask,
+    shuffle=True,
+)
+
+# Separate loader for inference on all nodes
+inference_loader = NeighborLoader(
+    data,
+    num_neighbors=[-1],  # -1 = sample all neighbors (full 1-hop)
+    batch_size=512,
+    input_nodes=None,    # All nodes
+    shuffle=False,
+)
+
+model = GraphSAGE(
+    in_channels=data.num_features,
+    hidden_channels=64,
+    out_channels=data.y.max().item() + 1,
+    num_layers=2,
+).to(device)
+
+optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+
+
+def train():
+    model.train()
+    total_loss = total_nodes = 0
+    for batch in train_loader:
+        batch = batch.to(device)
+        optimizer.zero_grad()
+        out = model(batch.x, batch.edge_index)
+
+        # Only compute loss on seed nodes (first batch_size rows)
+        y_hat = out[:batch.batch_size]
+        y_true = batch.y[:batch.batch_size]
+
+        loss = F.cross_entropy(y_hat, y_true)
+        loss.backward()
+        optimizer.step()
+
+        total_loss += float(loss) * batch.batch_size
+        total_nodes += batch.batch_size
+    return total_loss / total_nodes
+
+
+@torch.no_grad()
+def test():
+    model.eval()
+    # Collect predictions for all nodes via mini-batch inference
+    preds = []
+    for batch in inference_loader:
+        batch = batch.to(device)
+        out = model(batch.x, batch.edge_index)
+        preds.append(out[:batch.batch_size].argmax(dim=-1).cpu())
+
+    pred = torch.cat(preds)
+    accs = {}
+    for split in ['train_mask', 'val_mask', 'test_mask']:
+        mask = getattr(data, split)
+        accs[split] = (pred[mask] == data.y[mask]).float().mean().item()
+    return accs
+
+
+for epoch in range(1, 51):
+    loss = train()
+    if epoch % 10 == 0:
+        accs = test()
+        print(f'Epoch {epoch:03d} | Loss: {loss:.4f} | '
+              f'Train: {accs["train_mask"]:.4f} | '
+              f'Val: {accs["val_mask"]:.4f} | '
+              f'Test: {accs["test_mask"]:.4f}')
+```
+
+<Note>
+  The model output has shape `[batch.num_nodes, num_classes]` — one row for
+  every sampled node, not just the seed nodes. When computing loss and metrics,
+  slice to `[:batch.batch_size]` to restrict to seed nodes only. Nodes sampled
+  in later hops are context-only and should not contribute to the loss.
+</Note>
+
+## ClusterLoader
+
+`ClusterLoader` takes a different approach: it first partitions the graph into clusters using METIS (a graph partitioning algorithm), then treats entire clusters as mini-batches. Within a cluster, all edges are preserved, so no neighbor explosion occurs.
+
+```python
+from torch_geometric.loader import ClusterData, ClusterLoader
+
+# Partition the graph into 1500 clusters
+cluster_data = ClusterData(data, num_parts=1500, recursive=False)
+
+# Load one or more clusters per batch
+loader = ClusterLoader(cluster_data, batch_size=20, shuffle=True)
+```
+
+### Training with ClusterLoader
+
+```python
+import torch
+import torch.nn.functional as F
+from torch_geometric.nn import GCNConv
+
+
+class GCN(torch.nn.Module):
+    def __init__(self, in_channels, hidden_channels, out_channels):
+        super().__init__()
+        self.conv1 = GCNConv(in_channels, hidden_channels)
+        self.conv2 = GCNConv(hidden_channels, out_channels)
+
+    def forward(self, x, edge_index):
+        x = self.conv1(x, edge_index).relu()
+        x = F.dropout(x, p=0.5, training=self.training)
+        return self.conv2(x, edge_index)
+
+
+model = GCN(
+    in_channels=data.num_features,
+    hidden_channels=64,
+    out_channels=data.y.max().item() + 1,
+).to(device)
+
+optimizer = torch.optim.Adam(model.parameters(), lr=0.005)
+
+
+def train_cluster():
+    model.train()
+    total_loss = total_examples = 0
+    for sub_data in loader:
+        sub_data = sub_data.to(device)
+        optimizer.zero_grad()
+        out = model(sub_data.x, sub_data.edge_index)
+        # Only train on nodes that have a training mask in this cluster
+        mask = sub_data.train_mask
+        loss = F.cross_entropy(out[mask], sub_data.y[mask])
+        loss.backward()
+        optimizer.step()
+        total_loss += float(loss) * int(mask.sum())
+        total_examples += int(mask.sum())
+    return total_loss / total_examples
+```
+
+ClusterLoader is well suited for GNNs with more layers than the number of sampling hops, since all edges within a cluster are preserved, enabling bidirectional message passing without special configuration.
+
+## GraphSAINT
+
+GraphSAINT (Graph Sampling based Inductive Learning Method) samples random subgraphs and applies importance-weighting to correct for sampling bias, providing theoretically unbiased gradient estimates.
+
+PyG provides three samplers:
+
+| Sampler | Strategy |
+|---|---|
+| `GraphSAINTNodeSampler` | Randomly sample nodes, then induce the subgraph |
+| `GraphSAINTEdgeSampler` | Randomly sample edges, then induce the subgraph |
+| `GraphSAINTRandomWalkSampler` | Start from random roots and follow random walks |
+
+```python
+from torch_geometric.loader import GraphSAINTRandomWalkSampler
+
+loader = GraphSAINTRandomWalkSampler(
+    data,
+    batch_size=6000,     # Target number of nodes per subgraph
+    walk_length=2,       # Random walk length
+    num_steps=5,         # Steps per epoch
+    sample_coverage=100, # Nodes to sample for computing normalization weights
+)
+
+
+def train_saint():
+    model.train()
+    total_loss = total_examples = 0
+    for sub_data in loader:
+        sub_data = sub_data.to(device)
+        optimizer.zero_grad()
+        out = model(sub_data.x, sub_data.edge_index)
+        # sub_data.node_norm contains importance weights for unbiased estimation
+        mask = sub_data.train_mask
+        loss = F.cross_entropy(
+            out[mask],
+            sub_data.y[mask],
+            reduction='none',
+        )
+        loss = (loss * sub_data.node_norm[mask]).sum()
+        loss.backward()
+        optimizer.step()
+        total_loss += float(loss)
+        total_examples += int(mask.sum())
+    return total_loss / total_examples
+```
+
+## Comparison of approaches
+
+| Strategy | Scales to | Neighborhood | Edge preservation | Best for |
+|---|---|---|---|---|
+| `NeighborLoader` | Millions of nodes | Bounded per-hop | Partial | General node classification with 2–3 GNN layers |
+| `ClusterLoader` | Very large graphs | Full within cluster | Full within cluster | Deep GNNs, graphs with strong community structure |
+| `GraphSAINT` | Very large graphs | Subgraph-induced | Full within subgraph | Unbiased gradient estimation, transductive tasks |
+
+<Note>
+  All sampling strategies introduce approximation error compared to full-batch
+  training. `NeighborLoader` is the most widely used and the easiest to tune:
+  increasing `num_neighbors` improves accuracy at the cost of memory and speed.
+  Use `-1` in `num_neighbors` during inference to sample all neighbors and obtain
+  exact node representations.
+</Note>
+
+<Tip>
+  `NeighborLoader` supports a `filter_per_worker` option to move subgraph
+  filtering into DataLoader worker processes, reducing the main process CPU load.
+  For very large datasets, also consider pinning memory with `pin_memory=True`
+  to speed up GPU transfers:
+
+  ```python
+  loader = NeighborLoader(
+      data,
+      num_neighbors=[25, 10],
+      batch_size=1024,
+      input_nodes=data.train_mask,
+      num_workers=4,
+      pin_memory=True,
+  )
+  ```
+</Tip>
+
+## Related resources
+
+- [Loader API reference](/api/loader)
+- [Batching concepts](/concepts/batching)

@@ -1,0 +1,560 @@
+---
+title: "Data Loaders"
+description: "API reference for mini-batch data loading and graph sampling in torch_geometric.loader."
+---
+
+PyG provides specialised data loaders for different graph training scenarios. All loaders inherit from `torch.utils.data.DataLoader` and return mini-batches of graph data compatible with PyG's GNN layers.
+
+```python
+from torch_geometric.loader import DataLoader, NeighborLoader
+```
+
+Choose the right loader based on your graph size and task:
+
+| Loader | Best for |
+|---|---|
+| `DataLoader` | Datasets of many small graphs (graph classification / regression) |
+| `NeighborLoader` | Single large graph — node classification or link prediction |
+| `LinkNeighborLoader` | Single large graph — link prediction with labeled edges |
+| `ClusterLoader` | Large graphs — cluster-based mini-batching |
+| `GraphSAINTNodeSampler` / `EdgeSampler` / `RandomWalkSampler` | Large graphs — GraphSAINT sampling |
+| `HGTLoader` | Large heterogeneous graphs |
+
+---
+
+<AccordionGroup>
+  <Accordion title="DataLoader">
+    The standard loader for datasets made up of many individual small graphs (e.g. graph classification on TUDataset). Uses `Batch.from_data_list()` internally to collate graphs into a single disconnected super-graph.
+
+    ```python
+    from torch_geometric.datasets import TUDataset
+    from torch_geometric.loader import DataLoader
+
+    dataset = TUDataset(root='/tmp/ENZYMES', name='ENZYMES')
+    dataset = dataset.shuffle()
+
+    train_loader = DataLoader(dataset[:540], batch_size=32, shuffle=True)
+    test_loader  = DataLoader(dataset[540:], batch_size=32)
+
+    for batch in train_loader:
+        print(batch)
+        # DataBatch(x=[...], edge_index=[2, ...], y=[32], batch=[...])
+        print(batch.num_graphs)  # 32
+    ```
+
+    <ParamField path="dataset" type="Dataset" required>
+      A `torch_geometric.data.Dataset` or any sequence of `Data` / `HeteroData` objects.
+    </ParamField>
+
+    <ParamField path="batch_size" type="int" default="1">
+      Number of graphs per mini-batch.
+    </ParamField>
+
+    <ParamField path="shuffle" type="bool" default="False">
+      Shuffle the dataset at the beginning of every epoch.
+    </ParamField>
+
+    <ParamField path="follow_batch" type="list">
+      Create additional batch assignment vectors for the specified attribute keys. For example, `follow_batch=['x', 'edge_attr']` adds `x_batch` and `edge_attr_batch` tensors.
+    </ParamField>
+
+    <ParamField path="exclude_keys" type="list">
+      Omit these attribute keys from the batch entirely.
+    </ParamField>
+
+    All additional keyword arguments are forwarded to `torch.utils.data.DataLoader` (`num_workers`, `pin_memory`, `drop_last`, etc.).
+
+    ```python
+    # Full training loop example
+    from torch_geometric.nn import GINConv
+    from torch_geometric.nn import global_mean_pool
+    import torch
+    import torch.nn.functional as F
+
+    class GIN(torch.nn.Module):
+        def __init__(self, in_channels, hidden_channels, out_channels):
+            super().__init__()
+            nn = torch.nn.Linear(in_channels, hidden_channels)
+            self.conv = GINConv(nn)
+            self.lin  = torch.nn.Linear(hidden_channels, out_channels)
+
+        def forward(self, x, edge_index, batch):
+            x = self.conv(x, edge_index).relu()
+            x = global_mean_pool(x, batch)
+            return self.lin(x)
+
+    model = GIN(dataset.num_node_features, 64, dataset.num_classes)
+
+    for batch in train_loader:
+        out = model(batch.x, batch.edge_index, batch.batch)
+        loss = F.cross_entropy(out, batch.y)
+    ```
+  </Accordion>
+
+  <Accordion title="NeighborLoader">
+    Performs neighbor sampling as introduced in the GraphSAGE paper ("Inductive Representation Learning on Large Graphs"). Suitable for node classification or node regression on graphs that do not fit in GPU memory.
+
+    The loader selects a set of seed nodes, then samples `num_neighbors[0]` neighbors for each seed, then `num_neighbors[1]` neighbors of those neighbors, and so on. The result is a subgraph centered on the seed nodes with all node features loaded.
+
+    ```python
+    from torch_geometric.datasets import Planetoid
+    from torch_geometric.loader import NeighborLoader
+
+    data = Planetoid(root='/tmp/Cora', name='Cora')[0]
+
+    train_loader = NeighborLoader(
+        data,
+        num_neighbors=[25, 10],    # 2-hop: 25 neighbors in hop 1, 10 in hop 2
+        batch_size=1024,
+        input_nodes=data.train_mask,
+        shuffle=True,
+    )
+
+    for batch in train_loader:
+        # batch.batch_size == number of seed nodes (training nodes)
+        # Remaining nodes are sampled neighbors
+        seed_nodes = batch.x[:batch.batch_size]
+        print(batch.n_id[:batch.batch_size])  # global indices of seed nodes
+    ```
+
+    <ParamField path="data" type="Data or HeteroData" required>
+      The full graph. Also accepts a `(FeatureStore, GraphStore)` tuple for remote/distributed graphs.
+    </ParamField>
+
+    <ParamField path="num_neighbors" type="list or dict" required>
+      Number of neighbors to sample per hop. Length determines the number of hops. Use `-1` to include all neighbors at a given hop. For heterogeneous graphs, pass a `dict` mapping each edge type to a list.
+
+      ```python
+      # Homogeneous: 2 hops
+      num_neighbors=[25, 10]
+
+      # All neighbors in hop 1, 10 in hop 2
+      num_neighbors=[-1, 10]
+
+      # Heterogeneous: per edge type
+      num_neighbors={key: [25, 10] for key in data.edge_types}
+      ```
+    </ParamField>
+
+    <ParamField path="input_nodes" type="Tensor or str or tuple">
+      Seed nodes for sampling. Pass a boolean mask (`data.train_mask`) or a `LongTensor` of node indices. Pass `None` to use all nodes. For heterogeneous graphs, pass a `(node_type, mask_or_indices)` tuple.
+    </ParamField>
+
+    <ParamField path="replace" type="bool" default="False">
+      Sample neighbors with replacement.
+    </ParamField>
+
+    <ParamField path="subgraph_type" type="str" default="directional">
+      `'directional'` returns only sampled directed edges. `'bidirectional'` adds reverse edges. `'induced'` returns the full induced subgraph.
+    </ParamField>
+
+    <ParamField path="disjoint" type="bool" default="False">
+      If `True`, each seed node produces its own independent subgraph. Adds a `batch` vector to the output.
+    </ParamField>
+
+    <ParamField path="time_attr" type="str">
+      Attribute name for edge or node timestamps. Enables temporal sampling where neighbors must have earlier timestamps than the seed node.
+    </ParamField>
+
+    <ParamField path="weight_attr" type="str">
+      Attribute name for edge weights. Enables biased/weighted neighbor sampling.
+    </ParamField>
+
+    <ParamField path="transform" type="callable">
+      Transform applied to each sampled mini-batch.
+    </ParamField>
+
+    <ParamField path="filter_per_worker" type="bool">
+      If `True`, filters features inside each worker subprocess. Recommended when data partially lives on GPU.
+    </ParamField>
+
+    **Heterogeneous graph example**
+
+    ```python
+    from torch_geometric.datasets import OGB_MAG
+    from torch_geometric.loader import NeighborLoader
+
+    data = OGB_MAG(root='/tmp/OGB_MAG')[0]
+
+    loader = NeighborLoader(
+        data,
+        num_neighbors={key: [30, 10] for key in data.edge_types},
+        batch_size=128,
+        input_nodes=('paper', data['paper'].train_mask),
+    )
+
+    for batch in loader:
+        paper_embeddings = batch['paper'].x[:batch['paper'].batch_size]
+    ```
+  </Accordion>
+
+  <Accordion title="LinkNeighborLoader">
+    A link-based loader for training link prediction models on large graphs. Samples edges from `edge_label_index`, then constructs a neighborhood subgraph around the endpoint nodes using neighbor sampling identical to `NeighborLoader`.
+
+    ```python
+    from torch_geometric.datasets import Planetoid
+    from torch_geometric.loader import LinkNeighborLoader
+    import torch
+
+    data = Planetoid(root='/tmp/Cora', name='Cora')[0]
+
+    # Positive edges from the training graph
+    loader = LinkNeighborLoader(
+        data,
+        num_neighbors=[30, 10],
+        batch_size=256,
+        edge_label_index=data.edge_index,
+        edge_label=torch.ones(data.num_edges),
+        neg_sampling_ratio=1.0,   # sample 1 negative per positive edge
+        shuffle=True,
+    )
+
+    for batch in loader:
+        # batch.edge_label_index: [2, batch_size] edges to score
+        # batch.edge_label:       [batch_size] labels (1=positive, 0=negative)
+        print(batch.edge_label_index.shape)
+        print(batch.edge_label.shape)
+    ```
+
+    <ParamField path="data" type="Data or HeteroData" required>
+      The full graph.
+    </ParamField>
+
+    <ParamField path="num_neighbors" type="list or dict" required>
+      Neighbors per hop, same format as `NeighborLoader`.
+    </ParamField>
+
+    <ParamField path="edge_label_index" type="Tensor or tuple" required>
+      Edges to use as seeds. Shape `[2, num_edges]`. For heterogeneous graphs, pass a `(edge_type, edge_index)` tuple.
+    </ParamField>
+
+    <ParamField path="edge_label" type="Tensor">
+      Labels for the seed edges. If not provided, defaults to a tensor of ones.
+    </ParamField>
+
+    <ParamField path="neg_sampling_ratio" type="float" default="0.0">
+      Ratio of negative samples to positive edges. Negative edges are sampled at random and labeled 0.
+    </ParamField>
+
+    <ParamField path="batch_size" type="int" required>
+      Number of seed edges per batch.
+    </ParamField>
+
+    **Heterogeneous link prediction**
+
+    ```python
+    loader = LinkNeighborLoader(
+        data,
+        num_neighbors={key: [20, 10] for key in data.edge_types},
+        batch_size=128,
+        edge_label_index=(
+            ('user', 'rates', 'movie'),
+            data['user', 'rates', 'movie'].edge_index,
+        ),
+        edge_label=torch.ones(data['user', 'rates', 'movie'].num_edges),
+        neg_sampling_ratio=1.0,
+    )
+    ```
+  </Accordion>
+
+  <Accordion title="ClusterData and ClusterLoader">
+    Cluster-based mini-batching that pre-partitions the graph into `num_parts` clusters using METIS. At training time, `ClusterLoader` assembles mini-batches by merging a random subset of clusters, ensuring that most edges stay within a batch.
+
+    ```python
+    from torch_geometric.datasets import Reddit
+    from torch_geometric.loader import ClusterData, ClusterLoader
+
+    data = Reddit(root='/tmp/Reddit')[0]
+
+    # Pre-partition the graph (expensive, done once)
+    cluster_data = ClusterData(data, num_parts=1500, recursive=False)
+
+    # At training time, merge clusters into batches
+    loader = ClusterLoader(cluster_data, batch_size=20, shuffle=True)
+
+    for batch in loader:
+        # batch is a Data object with ~(1500/num_parts * batch_size) nodes
+        print(batch.num_nodes)
+    ```
+
+    **ClusterData parameters**
+
+    <ParamField path="data" type="Data" required>
+      The full homogeneous graph. Must have `edge_index`.
+    </ParamField>
+
+    <ParamField path="num_parts" type="int" required>
+      Number of partitions. More partitions = smaller clusters = more accurate mini-batches but more boundary edges cut.
+    </ParamField>
+
+    <ParamField path="recursive" type="bool" default="False">
+      Use recursive METIS bisection.
+    </ParamField>
+
+    <ParamField path="save_dir" type="str">
+      Directory to cache the partition result. Avoids recomputing on restart.
+    </ParamField>
+
+    **ClusterLoader parameters**
+
+    <ParamField path="cluster_data" type="ClusterData" required>
+      The pre-partitioned graph object.
+    </ParamField>
+
+    <ParamField path="batch_size" type="int" required>
+      Number of clusters to merge per mini-batch.
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="GraphSAINT loaders">
+    Sampling-based loaders from the GraphSAINT paper ("Graph Sampling Based Inductive Learning Method"). Each batch is a subgraph sampled according to a different strategy. Normalization coefficients `node_norm` and `edge_norm` are attached to each batch.
+
+    **GraphSAINTNodeSampler**
+
+    Samples a random set of nodes and induces a subgraph from them.
+
+    ```python
+    from torch_geometric.datasets import Flickr
+    from torch_geometric.loader import GraphSAINTNodeSampler
+
+    data = Flickr(root='/tmp/Flickr')[0]
+
+    loader = GraphSAINTNodeSampler(
+        data,
+        batch_size=6000,
+        num_steps=5,           # mini-batches per epoch
+        sample_coverage=100,   # nodes to sample for computing normalization
+        save_dir='/tmp/Flickr',
+    )
+
+    for batch in loader:
+        print(batch.num_nodes)
+        print(batch.node_norm)   # per-node normalization weights
+        print(batch.edge_norm)   # per-edge normalization weights
+    ```
+
+    <ParamField path="data" type="Data" required>
+      The full graph. Must be on CPU with `edge_index` set.
+    </ParamField>
+
+    <ParamField path="batch_size" type="int" required>
+      Approximate number of nodes per sampled subgraph.
+    </ParamField>
+
+    <ParamField path="num_steps" type="int" default="1">
+      Number of sampling iterations per epoch.
+    </ParamField>
+
+    <ParamField path="sample_coverage" type="int" default="0">
+      How many samples per node to use when estimating normalization statistics. Higher values give better estimates but take longer.
+    </ParamField>
+
+    <ParamField path="save_dir" type="str">
+      Directory for caching pre-computed normalization statistics.
+    </ParamField>
+
+    ---
+
+    **GraphSAINTEdgeSampler**
+
+    Samples a random set of edges and induces a subgraph from the incident nodes.
+
+    ```python
+    from torch_geometric.loader import GraphSAINTEdgeSampler
+
+    loader = GraphSAINTEdgeSampler(
+        data,
+        batch_size=6000,
+        num_steps=5,
+        sample_coverage=100,
+    )
+    ```
+
+    ---
+
+    **GraphSAINTRandomWalkSampler**
+
+    Samples subgraphs by performing multiple random walks from random root nodes, then inducing a subgraph from all visited nodes.
+
+    ```python
+    from torch_geometric.loader import GraphSAINTRandomWalkSampler
+
+    loader = GraphSAINTRandomWalkSampler(
+        data,
+        batch_size=6000,
+        walk_length=4,
+        num_steps=5,
+        sample_coverage=100,
+    )
+    ```
+
+    <ParamField path="walk_length" type="int" required>
+      Length of each random walk.
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="HGTLoader">
+    The Heterogeneous Graph Transformer (HGT) loader. Samples fixed numbers of nodes per type in each hop, maintaining a budget to keep the sampled subgraph balanced across node and edge types.
+
+    ```python
+    from torch_geometric.datasets import OGB_MAG
+    from torch_geometric.loader import HGTLoader
+
+    data = OGB_MAG(root='/tmp/OGB_MAG')[0]
+
+    train_loader = HGTLoader(
+        data,
+        num_samples={node_type: [512, 512] for node_type in data.node_types},
+        batch_size=128,
+        input_nodes=('paper', data['paper'].train_mask),
+        shuffle=True,
+    )
+
+    for batch in train_loader:
+        # batch is a HeteroData with sampled subgraph
+        paper_seeds = batch['paper'].x[:batch['paper'].batch_size]
+        print(batch['paper'].batch_size)  # 128
+    ```
+
+    <ParamField path="data" type="HeteroData" required>
+      The full heterogeneous graph.
+    </ParamField>
+
+    <ParamField path="num_samples" type="list or dict" required>
+      Number of nodes to sample per node type per hop. Pass a list to use the same budget for all types, or a dict mapping node type strings to per-hop lists.
+
+      ```python
+      # Same budget for every type, 2 hops
+      num_samples=[512, 512]
+
+      # Per-type budgets
+      num_samples={
+          'author': [256, 128],
+          'paper':  [512, 256],
+          'venue':  [64, 32],
+      }
+      ```
+    </ParamField>
+
+    <ParamField path="input_nodes" type="tuple" required>
+      A `(node_type, mask_or_indices)` tuple specifying the seed nodes to sample from.
+    </ParamField>
+
+    <ParamField path="transform" type="callable">
+      Transform applied to each sampled mini-batch.
+    </ParamField>
+
+    **Full HGT training loop**
+
+    ```python
+    import torch
+    import torch.nn.functional as F
+    from torch_geometric.nn import HGTConv, Linear
+
+    class HGT(torch.nn.Module):
+        def __init__(self, data, hidden_channels, out_channels, num_heads, num_layers):
+            super().__init__()
+            self.lin_dict = torch.nn.ModuleDict({
+                node_type: Linear(-1, hidden_channels)
+                for node_type in data.node_types
+            })
+            self.convs = torch.nn.ModuleList([
+                HGTConv(hidden_channels, hidden_channels, data.metadata(), num_heads)
+                for _ in range(num_layers)
+            ])
+            self.lin = Linear(hidden_channels, out_channels)
+
+        def forward(self, x_dict, edge_index_dict):
+            x_dict = {k: self.lin_dict[k](v).relu() for k, v in x_dict.items()}
+            for conv in self.convs:
+                x_dict = conv(x_dict, edge_index_dict)
+            return self.lin(x_dict['paper'])
+
+    model = HGT(data, hidden_channels=64, out_channels=349,
+                 num_heads=2, num_layers=2)
+
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.005)
+
+    for batch in train_loader:
+        optimizer.zero_grad()
+        out = model(batch.x_dict, batch.edge_index_dict)
+        out = out[:batch['paper'].batch_size]
+        loss = F.cross_entropy(out, batch['paper'].y[:batch['paper'].batch_size])
+        loss.backward()
+        optimizer.step()
+    ```
+  </Accordion>
+
+  <Accordion title="Additional loaders">
+    **TemporalDataLoader**
+
+    Loads temporal graph events in chronological mini-batches. Designed for temporal GNN models (e.g. TGN).
+
+    ```python
+    from torch_geometric.loader import TemporalDataLoader
+
+    loader = TemporalDataLoader(data, batch_size=200)
+
+    for batch in loader:
+        # batch.src, batch.dst, batch.t, batch.msg
+        pass
+    ```
+
+    ---
+
+    **RandomNodeLoader**
+
+    Randomly samples subgraphs induced by a fixed number of nodes per batch. A lightweight alternative to `NeighborLoader` when induced subgraphs are sufficient.
+
+    ```python
+    from torch_geometric.loader import RandomNodeLoader
+
+    loader = RandomNodeLoader(data, num_parts=40, shuffle=True)
+
+    for batch in loader:
+        print(batch.num_nodes)
+    ```
+
+    ---
+
+    **DenseDataLoader**
+
+    Batches `Data` objects that have a fixed, pre-defined number of nodes (dense adjacency matrix format). Required by models that use dense adjacency representations like DiffPool.
+
+    ```python
+    from torch_geometric.loader import DenseDataLoader
+
+    loader = DenseDataLoader(dataset, batch_size=32)
+    ```
+
+    ---
+
+    **ImbalancedSampler**
+
+    A `torch.utils.data.Sampler` that over-samples minority classes so each class appears with equal frequency per epoch. Combine with `DataLoader`.
+
+    ```python
+    from torch_geometric.loader import ImbalancedSampler, DataLoader
+
+    sampler = ImbalancedSampler(dataset)
+    loader  = DataLoader(dataset, batch_size=32, sampler=sampler)
+    ```
+
+    ---
+
+    **PrefetchLoader**
+
+    Wraps any loader and pre-fetches the next batch to GPU while the current batch is being processed. Can improve GPU utilization.
+
+    ```python
+    from torch_geometric.loader import PrefetchLoader, DataLoader
+
+    base_loader = DataLoader(dataset, batch_size=32, shuffle=True)
+    loader = PrefetchLoader(base_loader, device='cuda')
+
+    for batch in loader:
+        # batch is already on GPU
+        pass
+    ```
+  </Accordion>
+</AccordionGroup>

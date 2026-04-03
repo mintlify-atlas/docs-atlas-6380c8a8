@@ -1,0 +1,343 @@
+---
+title: "Aggregation Operators"
+description: "API reference for aggregation operators in torch_geometric.nn.aggr."
+---
+
+`torch_geometric.nn.aggr` provides composable aggregation operators used in message passing layers to combine neighbor features. All aggregation classes inherit from the `Aggregation` base class and are callable modules that can be passed directly to any `MessagePassing` layer via the `aggr` parameter.
+
+## Aggregation Base Class
+
+`Aggregation` is the abstract base class for all aggregation operators. Subclasses implement the `forward()` method with the following signature:
+
+```python
+def forward(
+    self,
+    x: Tensor,           # Node feature matrix [num_elements, num_features]
+    index: Tensor,       # Cluster/group assignment [num_elements]
+    ptr: Tensor | None,  # CSR-format pointer (optional)
+    dim_size: int | None,# Number of output elements
+    dim: int,            # Dimension along which to aggregate
+    max_num_elements: int | None,
+) -> Tensor
+```
+
+Aggregation modules can be composed using `MultiAggregation` and are automatically resolved from string shortcuts in `MessagePassing`.
+
+---
+
+## Basic Aggregations
+
+These four aggregation operators require no learnable parameters and implement simple reduction functions.
+
+<AccordionGroup>
+
+<Accordion title="SumAggregation / MeanAggregation / MaxAggregation / MinAggregation">
+
+Element-wise aggregation operators over sets of node features.
+
+| Class | Operation |
+|-------|-----------|
+| `SumAggregation` | `Σ x_i` — sum of all features |
+| `MeanAggregation` | `(1/|X|) Σ x_i` — arithmetic mean |
+| `MaxAggregation` | `max x_i` — feature-wise maximum |
+| `MinAggregation` | `min x_i` — feature-wise minimum |
+
+These map directly to `aggr="sum"`, `"mean"`, `"max"`, `"min"` string shortcuts.
+
+**Usage:**
+```python
+from torch_geometric.nn.aggr import SumAggregation, MeanAggregation
+
+# As standalone modules
+aggr = SumAggregation()
+out = aggr(x, index=batch)  # [num_graphs, num_features]
+
+# Via MessagePassing aggr parameter string
+from torch_geometric.nn import GCNConv
+conv = GCNConv(16, 32, aggr='mean')
+
+# Multi-aggregation combining sum and max
+from torch_geometric.nn.aggr import MultiAggregation
+aggr = MultiAggregation(['sum', 'max'], mode='cat')
+```
+
+</Accordion>
+
+<Accordion title="SoftmaxAggregation">
+
+From ["Improving Graph Neural Network Expressivity via Subgraph Isomorphism Counting"](https://arxiv.org/abs/2006.09252). Aggregates features using a temperature-scaled softmax weighting, which makes the aggregation differentiable and can be learned:
+
+```
+x'_i = Σ_{j ∈ N(i)} softmax(x_j / t) ⊙ x_j
+```
+
+**Signature:**
+```python
+SoftmaxAggregation(t=1.0, learn=False, semi_grad=False, channels=1)
+```
+
+<ParamField path="t" type="float" default="1.0">
+  Initial temperature parameter controlling the softness of the aggregation. Lower `t` approaches hard-max; higher `t` approaches uniform averaging.
+</ParamField>
+
+<ParamField path="learn" type="bool" default="False">
+  If `True`, the temperature `t` becomes a learnable parameter.
+</ParamField>
+
+<ParamField path="semi_grad" type="bool" default="False">
+  If `True`, uses a semi-gradient approach that stops gradients through the softmax weights. Reduces memory at the cost of some gradient approximation.
+</ParamField>
+
+<ParamField path="channels" type="int" default="1">
+  Number of channels. If `learn=True` and `channels > 1`, a separate temperature is learned per channel.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.aggr import SoftmaxAggregation
+from torch_geometric.nn import SAGEConv
+
+aggr = SoftmaxAggregation(t=1.0, learn=True)
+conv = SAGEConv(in_channels=16, out_channels=32, aggr=aggr)
+```
+
+</Accordion>
+
+<Accordion title="PowerMeanAggregation">
+
+Computes the generalized power mean aggregation with a learnable or fixed exponent `p`:
+
+```
+x'_i = (1/|N(i)|  Σ_{j ∈ N(i)} x_j^p)^{1/p}
+```
+
+Recovers min aggregation as `p → -∞`, mean at `p = 1`, and max as `p → +∞`.
+
+**Signature:**
+```python
+PowerMeanAggregation(p=1.0, learn=False, channels=1)
+```
+
+<ParamField path="p" type="float" default="1.0">
+  Initial exponent of the power mean. `p=1` gives the arithmetic mean.
+</ParamField>
+
+<ParamField path="learn" type="bool" default="False">
+  If `True`, `p` is a learnable parameter updated via gradient descent.
+</ParamField>
+
+<ParamField path="channels" type="int" default="1">
+  Number of channels. When `learn=True` and `channels > 1`, a separate exponent `p` is learned per feature channel.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.aggr import PowerMeanAggregation
+
+aggr = PowerMeanAggregation(p=2.0, learn=True)
+out = aggr(x, index=batch)  # [num_graphs, num_features]
+```
+
+</Accordion>
+
+<Accordion title="LSTMAggregation">
+
+Uses an LSTM to aggregate a variable-length sequence of neighbor features. The LSTM processes neighbors in a fixed order (determined by their order in the input) and returns the final hidden state as the aggregated representation.
+
+**Signature:**
+```python
+LSTMAggregation(in_channels, out_channels)
+```
+
+<ParamField path="in_channels" type="int">
+  Size of each input feature vector (neighbor feature dimensionality).
+</ParamField>
+
+<ParamField path="out_channels" type="int">
+  Size of the LSTM hidden state, which becomes the aggregated output dimensionality.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.aggr import LSTMAggregation
+
+aggr = LSTMAggregation(in_channels=16, out_channels=32)
+
+# Can be used in SAGEConv via the aggr='lstm' string shortcut
+from torch_geometric.nn import SAGEConv
+conv = SAGEConv(16, 32, aggr='lstm')
+```
+
+</Accordion>
+
+<Accordion title="Set2Set">
+
+From ["Order Matters: Sequence to sequence for sets"](https://arxiv.org/abs/1511.06391) (Vinyals et al., 2015). Uses a multi-step LSTM-based attention mechanism to produce a permutation-invariant aggregation with richer expressive power. The output dimension is `2 * in_channels`.
+
+**Signature:**
+```python
+Set2Set(in_channels, processing_steps, num_layers=1)
+```
+
+<ParamField path="in_channels" type="int">
+  Size of each input node feature vector.
+</ParamField>
+
+<ParamField path="processing_steps" type="int">
+  Number of LSTM attention steps. More steps allow the model to better distinguish between elements in the set.
+</ParamField>
+
+<ParamField path="num_layers" type="int" default="1">
+  Number of LSTM layers.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.aggr import Set2Set
+
+aggr = Set2Set(in_channels=64, processing_steps=3)
+# Output size is 2 * in_channels = 128
+out = aggr(x, index=batch)  # [num_graphs, 128]
+
+# Graph classification
+import torch.nn as nn
+classifier = nn.Linear(128, num_classes)
+logits = classifier(out)
+```
+
+</Accordion>
+
+<Accordion title="AttentionalAggregation">
+
+From ["Graph Classification using Structural Attention"](https://arxiv.org/abs/1805.07984). Computes a soft attention score for each element using a `gate_nn` and then aggregates features using attention-weighted summation:
+
+```
+x'_i = Σ_j softmax(gate_nn(x_j)) ⊙ nn(x_j)
+```
+
+**Signature:**
+```python
+AttentionalAggregation(gate_nn, nn=None)
+```
+
+<ParamField path="gate_nn" type="torch.nn.Module">
+  A neural network that maps each node feature to a scalar gate score. Output shape: `[num_nodes, 1]`.
+</ParamField>
+
+<ParamField path="nn" type="torch.nn.Module | None" default="None">
+  An optional transformation applied to node features before weighted summation. If `None`, node features are used directly.
+</ParamField>
+
+**Usage:**
+```python
+import torch.nn as nn
+from torch_geometric.nn.aggr import AttentionalAggregation
+
+gate_nn = nn.Sequential(nn.Linear(64, 32), nn.ReLU(), nn.Linear(32, 1))
+transform_nn = nn.Linear(64, 128)
+
+aggr = AttentionalAggregation(gate_nn=gate_nn, nn=transform_nn)
+out = aggr(x, index=batch)  # [num_graphs, 128]
+```
+
+</Accordion>
+
+<Accordion title="MultiAggregation">
+
+Combines multiple aggregation operators into a single module. Outputs from each aggregation are combined according to the specified `mode`.
+
+**Signature:**
+```python
+MultiAggregation(aggrs, mode='cat', mode_kwargs=None)
+```
+
+<ParamField path="aggrs" type="list[str | Aggregation]">
+  List of aggregation operators to combine. Each entry can be a string shortcut (`"sum"`, `"mean"`, `"max"`, `"min"`) or any `Aggregation` instance.
+</ParamField>
+
+<ParamField path="mode" type="str" default='"cat"'>
+  How to combine outputs from multiple aggregators:
+  - `"cat"` — concatenate along the last dimension (output size is sum of all output sizes)
+  - `"sum"` — element-wise summation (all aggregators must produce same-size outputs)
+  - `"mean"` — element-wise mean
+  - `"max"` — element-wise maximum
+  - `"min"` — element-wise minimum
+  - `"logsumexp"` — log-sum-exp combination
+  - `"attn"` — learned attention weighting across aggregators
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.aggr import MultiAggregation, SoftmaxAggregation
+
+# Combine sum, mean, max into a 3x-wider output
+aggr = MultiAggregation(['sum', 'mean', 'max'], mode='cat')
+out = aggr(x, index=batch)  # [num_graphs, 3 * num_features]
+
+# Mix standard and learned aggregators
+aggr = MultiAggregation(
+    ['mean', SoftmaxAggregation(t=1.0, learn=True)],
+    mode='cat',
+)
+
+# Use in a message passing layer
+from torch_geometric.nn import SAGEConv
+conv = SAGEConv(16, 32, aggr=MultiAggregation(['mean', 'max']))
+```
+
+</Accordion>
+
+<Accordion title="GraphMultisetTransformer">
+
+From ["Accurate Learning of Graph Representations with Graph Multiset Pooling"](https://arxiv.org/abs/2102.11533) (Baek et al., 2021). A global pooling operator that uses multi-head self-attention over the entire set of nodes in a graph to produce a fixed-size graph-level representation.
+
+**Signature:**
+```python
+GraphMultisetTransformer(in_channels, out_channels, hidden_channels,
+                          heads=4, num_seed_points=1, num_encoder_blocks=1,
+                          dropout=0.0, layer_norm=False, batch_norm=True)
+```
+
+<ParamField path="in_channels" type="int">
+  Input node feature dimensionality.
+</ParamField>
+
+<ParamField path="out_channels" type="int">
+  Output graph-level representation size. For multi-seed pooling, this equals `num_seed_points * in_channels`.
+</ParamField>
+
+<ParamField path="hidden_channels" type="int">
+  Hidden dimensionality used in the feed-forward network within each attention block.
+</ParamField>
+
+<ParamField path="heads" type="int" default="4">
+  Number of attention heads.
+</ParamField>
+
+<ParamField path="num_seed_points" type="int" default="1">
+  Number of learnable seed vectors that the attention mechanism pools from the node set.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability on attention weights.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.aggr import GraphMultisetTransformer
+
+pooling = GraphMultisetTransformer(
+    in_channels=64,
+    out_channels=64,
+    hidden_channels=128,
+    heads=4,
+    num_seed_points=1,
+)
+
+# x: node features, batch: graph assignment
+graph_emb = pooling(x, index=batch, edge_index=edge_index)  # [num_graphs, 64]
+```
+
+</Accordion>
+
+</AccordionGroup>

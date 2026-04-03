@@ -1,0 +1,613 @@
+---
+title: "GNN Models"
+description: "API reference for complete GNN model implementations in torch_geometric.nn.models."
+---
+
+`torch_geometric.nn.models` provides pre-built, complete GNN architectures that stack multiple convolution layers with configurable skip connections, normalization, activation functions, and readout heads. These models are ready to use for node classification, graph classification, and representation learning tasks.
+
+All multi-layer GNN models inherit from `BasicGNN`, which handles layer stacking, normalization scheduling, and optional Jumping Knowledge aggregation across layers.
+
+---
+
+## Multi-Layer GNN Models
+
+<AccordionGroup>
+
+<Accordion title="GCN — Graph Convolutional Network">
+
+A multi-layer GCN model that stacks `GCNConv` layers with optional normalization, dropout, and a final linear projection.
+
+**Signature:**
+```python
+GCN(in_channels, hidden_channels, num_layers, out_channels=None,
+    dropout=0.0, act='relu', act_first=False, act_kwargs=None,
+    norm=None, norm_kwargs=None, jk=None, **kwargs)
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input node features.
+</ParamField>
+
+<ParamField path="hidden_channels" type="int">
+  Number of hidden features in each intermediate layer.
+</ParamField>
+
+<ParamField path="num_layers" type="int">
+  Total number of `GCNConv` message passing layers.
+</ParamField>
+
+<ParamField path="out_channels" type="int | None" default="None">
+  Number of output features. If `None`, the last layer outputs `hidden_channels` features and no final linear projection is applied.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability applied to node features between layers.
+</ParamField>
+
+<ParamField path="act" type="str | Callable | None" default='"relu"'>
+  Non-linear activation function to apply after each layer. Any string recognized by `activation_resolver` is valid (e.g., `"relu"`, `"elu"`, `"tanh"`).
+</ParamField>
+
+<ParamField path="act_first" type="bool" default="False">
+  If `True`, activation is applied before normalization; otherwise after.
+</ParamField>
+
+<ParamField path="norm" type="str | Callable | None" default="None">
+  Normalization applied after each layer (except the last). String shortcuts include `"batch_norm"`, `"layer_norm"`, `"graph_norm"`.
+</ParamField>
+
+<ParamField path="jk" type="str | None" default="None">
+  Jumping Knowledge aggregation mode across all layers. Options: `None` (use only last layer), `"last"`, `"cat"` (concatenate all layers), `"max"`, `"lstm"`.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import GCN
+
+model = GCN(
+    in_channels=dataset.num_features,
+    hidden_channels=64,
+    num_layers=3,
+    out_channels=dataset.num_classes,
+    dropout=0.5,
+    norm='batch_norm',
+)
+
+# Node classification forward pass
+out = model(data.x, data.edge_index)  # [num_nodes, num_classes]
+```
+
+</Accordion>
+
+<Accordion title="GAT — Graph Attention Network Model">
+
+A multi-layer model stacking `GATConv` layers. Supports multi-head attention with configurable concatenation or averaging, and is otherwise configured like `GCN`.
+
+**Signature:**
+```python
+GAT(in_channels, hidden_channels, num_layers, out_channels=None,
+    dropout=0.0, act='relu', act_first=False, act_kwargs=None,
+    norm=None, norm_kwargs=None, jk=None, v2=False, **kwargs)
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input node features.
+</ParamField>
+
+<ParamField path="hidden_channels" type="int">
+  Number of hidden features per layer (before head concatenation).
+</ParamField>
+
+<ParamField path="num_layers" type="int">
+  Number of `GATConv` (or `GATv2Conv`) layers.
+</ParamField>
+
+<ParamField path="out_channels" type="int | None" default="None">
+  Number of output features. If `None`, outputs `hidden_channels` features.
+</ParamField>
+
+<ParamField path="v2" type="bool" default="False">
+  If `True`, uses `GATv2Conv` (dynamic attention) instead of `GATConv` (static attention).
+</ParamField>
+
+<ParamField path="heads" type="int" default="1">
+  Number of attention heads (passed via `**kwargs`). The effective hidden size per layer is `hidden_channels * heads` when `concat=True`.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability on node features and attention coefficients.
+</ParamField>
+
+<ParamField path="jk" type="str | None" default="None">
+  Jumping Knowledge mode (`"cat"`, `"max"`, `"lstm"`, or `None`).
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import GAT
+
+model = GAT(
+    in_channels=dataset.num_features,
+    hidden_channels=8,
+    num_layers=2,
+    out_channels=dataset.num_classes,
+    heads=8,
+    dropout=0.6,
+)
+out = model(data.x, data.edge_index)  # [num_nodes, num_classes]
+
+# GATv2 variant
+model_v2 = GAT(in_channels=dataset.num_features, hidden_channels=8,
+               num_layers=2, out_channels=dataset.num_classes, v2=True)
+```
+
+</Accordion>
+
+<Accordion title="GraphSAGE — Graph Sample and Aggregate">
+
+A multi-layer model stacking `SAGEConv` layers. Well-suited for inductive learning on large graphs.
+
+**Signature:**
+```python
+GraphSAGE(in_channels, hidden_channels, num_layers, out_channels=None,
+          dropout=0.0, act='relu', act_first=False, act_kwargs=None,
+          norm=None, norm_kwargs=None, jk=None, **kwargs)
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input node features.
+</ParamField>
+
+<ParamField path="hidden_channels" type="int">
+  Number of hidden features per layer.
+</ParamField>
+
+<ParamField path="num_layers" type="int">
+  Number of `SAGEConv` layers.
+</ParamField>
+
+<ParamField path="out_channels" type="int | None" default="None">
+  Number of output features.
+</ParamField>
+
+<ParamField path="aggr" type="str" default='"mean"'>
+  Neighbor aggregation scheme for each `SAGEConv` layer (passed via `**kwargs`). Options: `"mean"`, `"max"`, `"lstm"`.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability on node features between layers.
+</ParamField>
+
+<ParamField path="norm" type="str | Callable | None" default="None">
+  Optional normalization layer.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import GraphSAGE
+
+model = GraphSAGE(
+    in_channels=dataset.num_features,
+    hidden_channels=128,
+    num_layers=3,
+    out_channels=dataset.num_classes,
+    aggr='mean',
+    dropout=0.5,
+)
+out = model(data.x, data.edge_index)  # [num_nodes, num_classes]
+```
+
+</Accordion>
+
+<Accordion title="GIN — Graph Isomorphism Network Model">
+
+A multi-layer model stacking `GINConv` layers where each layer's MLP is automatically constructed. Achieves maximum expressiveness among message-passing GNNs on graph isomorphism tests.
+
+**Signature:**
+```python
+GIN(in_channels, hidden_channels, num_layers, out_channels=None,
+    dropout=0.0, act='relu', act_first=False, act_kwargs=None,
+    norm=None, norm_kwargs=None, jk=None, **kwargs)
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input node features.
+</ParamField>
+
+<ParamField path="hidden_channels" type="int">
+  Number of hidden features per layer.
+</ParamField>
+
+<ParamField path="num_layers" type="int">
+  Number of `GINConv` layers. Each layer has its own 2-layer MLP.
+</ParamField>
+
+<ParamField path="out_channels" type="int | None" default="None">
+  Number of output features.
+</ParamField>
+
+<ParamField path="train_eps" type="bool" default="False">
+  If `True`, the `ε` parameter in each `GINConv` layer is learnable (passed via `**kwargs`).
+</ParamField>
+
+<ParamField path="jk" type="str | None" default="None">
+  Jumping Knowledge mode for cross-layer aggregation.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import GIN
+from torch_geometric.nn import global_add_pool
+
+model = GIN(
+    in_channels=dataset.num_features,
+    hidden_channels=64,
+    num_layers=5,
+    out_channels=64,
+    train_eps=True,
+    jk='cat',
+)
+
+# Graph classification with global pooling
+x = model(data.x, data.edge_index)       # [num_nodes, out_dim]
+graph_emb = global_add_pool(x, data.batch)  # [num_graphs, out_dim]
+```
+
+</Accordion>
+
+<Accordion title="SchNet — Continuous-Filter CNN for Molecular Graphs">
+
+From ["SchNet: A Continuous-filter Convolutional Neural Network for Modeling Quantum Interactions"](https://arxiv.org/abs/1706.08566) (Schütt et al., 2017). A physics-inspired model for predicting molecular properties from atom positions and atomic numbers using continuous-filter convolutions based on interatomic distances.
+
+**Signature:**
+```python
+SchNet(hidden_channels=128, num_filters=128, num_interactions=6,
+       num_gaussians=50, interaction_graph=None, cutoff=10.0,
+       max_num_neighbors=32, readout='add', dipole=False,
+       mean=None, std=None, atomref=None)
+```
+
+<ParamField path="hidden_channels" type="int" default="128">
+  Hidden embedding size for atom features.
+</ParamField>
+
+<ParamField path="num_filters" type="int" default="128">
+  Number of filters in each interaction block's continuous-filter convolution.
+</ParamField>
+
+<ParamField path="num_interactions" type="int" default="6">
+  Number of interaction blocks (message passing layers).
+</ParamField>
+
+<ParamField path="num_gaussians" type="int" default="50">
+  Number of Gaussian basis functions used to encode interatomic distances.
+</ParamField>
+
+<ParamField path="cutoff" type="float" default="10.0">
+  Cutoff distance in Ångströms for constructing the interaction graph. Atom pairs beyond this distance are ignored.
+</ParamField>
+
+<ParamField path="max_num_neighbors" type="int" default="32">
+  Maximum number of neighboring atoms considered per atom within the cutoff.
+</ParamField>
+
+<ParamField path="readout" type="str" default='"add"'>
+  Global readout aggregation: `"add"` (sum) or `"mean"` for producing graph-level representations.
+</ParamField>
+
+<ParamField path="dipole" type="bool" default="False">
+  If `True`, uses dipole moment magnitude for the final property prediction (for QM9 target 0).
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import SchNet
+
+model = SchNet(
+    hidden_channels=128,
+    num_filters=128,
+    num_interactions=6,
+    cutoff=10.0,
+)
+
+# z: atomic numbers [num_atoms], pos: 3D positions [num_atoms, 3]
+# batch: graph assignment vector [num_atoms]
+energy = model(z=data.z, pos=data.pos, batch=data.batch)  # [num_graphs, 1]
+```
+
+</Accordion>
+
+<Accordion title="Node2Vec — Node Embedding via Random Walks">
+
+From ["node2vec: Scalable Feature Learning for Networks"](https://arxiv.org/abs/1607.00653) (Grover & Leskovec, 2016). Learns node embeddings by optimizing a Skip-Gram objective over biased random walks. The `p` and `q` parameters control the trade-off between BFS-like (community) and DFS-like (structural) exploration.
+
+**Signature:**
+```python
+Node2Vec(edge_index, embedding_dim, walk_length, context_size,
+         walks_per_node=1, p=1.0, q=1.0, num_negative_samples=1,
+         num_nodes=None, sparse=False)
+```
+
+<ParamField path="edge_index" type="torch.Tensor">
+  The edge index tensor of shape `[2, num_edges]` defining the graph structure.
+</ParamField>
+
+<ParamField path="embedding_dim" type="int">
+  Dimensionality of the node embedding vectors.
+</ParamField>
+
+<ParamField path="walk_length" type="int">
+  Length of each random walk.
+</ParamField>
+
+<ParamField path="context_size" type="int">
+  Context window size for the Skip-Gram objective. Must be ≤ `walk_length`.
+</ParamField>
+
+<ParamField path="walks_per_node" type="int" default="1">
+  Number of random walks to sample starting from each node per epoch.
+</ParamField>
+
+<ParamField path="p" type="float" default="1.0">
+  Return parameter. High `p` discourages revisiting recent nodes (DFS-like).
+</ParamField>
+
+<ParamField path="q" type="float" default="1.0">
+  In-out parameter. Low `q` encourages outward exploration (BFS-like).
+</ParamField>
+
+<ParamField path="num_negative_samples" type="int" default="1">
+  Number of negative samples per positive (context) sample.
+</ParamField>
+
+<ParamField path="sparse" type="bool" default="False">
+  If `True`, uses sparse gradients for the embedding table (useful for large graphs).
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import Node2Vec
+
+model = Node2Vec(
+    edge_index=data.edge_index,
+    embedding_dim=128,
+    walk_length=20,
+    context_size=10,
+    walks_per_node=10,
+    p=1.0,
+    q=1.0,
+    num_negative_samples=1,
+    sparse=True,
+).to(device)
+
+loader = model.loader(batch_size=128, shuffle=True)
+optimizer = torch.optim.SparseAdam(model.parameters(), lr=0.01)
+
+for pos_rw, neg_rw in loader:
+    optimizer.zero_grad()
+    loss = model.loss(pos_rw.to(device), neg_rw.to(device))
+    loss.backward()
+    optimizer.step()
+
+# Get all node embeddings
+embeddings = model()  # [num_nodes, embedding_dim]
+```
+
+</Accordion>
+
+<Accordion title="GAE / VGAE — Graph Auto-Encoders">
+
+From ["Variational Graph Auto-Encoders"](https://arxiv.org/abs/1611.07308) (Kipf & Welling, 2016). Encoder-decoder frameworks for learning latent graph representations, primarily used for link prediction.
+
+- **GAE**: Deterministic graph auto-encoder.
+- **VGAE**: Variational version that models the posterior as a Gaussian distribution, adding a KL-divergence regularization term to the loss.
+
+**Signatures:**
+```python
+GAE(encoder, decoder=None)
+VGAE(encoder, decoder=None)
+```
+
+<ParamField path="encoder" type="torch.nn.Module">
+  Any encoder module that takes `(x, edge_index)` and returns node embeddings `z`. For `VGAE`, the encoder must return both `mu` and `logstd` (use a two-head encoder).
+</ParamField>
+
+<ParamField path="decoder" type="torch.nn.Module | None" default="None">
+  The decoder module. Defaults to `InnerProductDecoder`, which computes `σ(Z Z^T)` to reconstruct edges.
+</ParamField>
+
+**Usage:**
+```python
+import torch.nn.functional as F
+from torch_geometric.nn import GCNConv, GAE, VGAE
+
+# GAE encoder
+class GCNEncoder(torch.nn.Module):
+    def __init__(self, in_channels, out_channels):
+        super().__init__()
+        self.conv1 = GCNConv(in_channels, 2 * out_channels)
+        self.conv2 = GCNConv(2 * out_channels, out_channels)
+
+    def forward(self, x, edge_index):
+        x = self.conv1(x, edge_index).relu()
+        return self.conv2(x, edge_index)
+
+model = GAE(encoder=GCNEncoder(dataset.num_features, 16))
+
+# VGAE encoder (returns mu and logstd)
+class VariationalGCNEncoder(torch.nn.Module):
+    def __init__(self, in_channels, out_channels):
+        super().__init__()
+        self.conv1 = GCNConv(in_channels, 2 * out_channels)
+        self.conv_mu = GCNConv(2 * out_channels, out_channels)
+        self.conv_logstd = GCNConv(2 * out_channels, out_channels)
+
+    def forward(self, x, edge_index):
+        x = self.conv1(x, edge_index).relu()
+        return self.conv_mu(x, edge_index), self.conv_logstd(x, edge_index)
+
+vgae = VGAE(encoder=VariationalGCNEncoder(dataset.num_features, 16))
+
+# Training step
+z = vgae.encode(data.x, data.edge_index)
+loss = vgae.recon_loss(z, data.edge_index) + (1 / data.num_nodes) * vgae.kl_loss()
+```
+
+</Accordion>
+
+
+<Accordion title="MLP — Multi-Layer Perceptron">
+
+A flexible MLP implementation with configurable normalization, dropout, and activation. Can be constructed from a `channel_list` or from individual `in_channels`, `hidden_channels`, `out_channels`, and `num_layers` arguments.
+
+**Signature:**
+```python
+MLP(channel_list=None, *, in_channels=None, hidden_channels=None,
+    out_channels=None, num_layers=None, dropout=0.0, act='relu',
+    act_first=False, norm='batch_norm', plain_last=True, bias=True, **kwargs)
+```
+
+<ParamField path="channel_list" type="list[int] | int | None" default="None">
+  Explicit list of layer widths, e.g. `[64, 128, 64, 10]`. If an `int` is given, it is used as `in_channels` and the other keyword arguments must be provided.
+</ParamField>
+
+<ParamField path="in_channels" type="int | None" default="None">
+  Input feature size. Used together with `hidden_channels`, `out_channels`, and `num_layers` as an alternative to `channel_list`.
+</ParamField>
+
+<ParamField path="hidden_channels" type="int | None" default="None">
+  Hidden layer width. Required when `num_layers > 1`.
+</ParamField>
+
+<ParamField path="out_channels" type="int | None" default="None">
+  Output feature size.
+</ParamField>
+
+<ParamField path="num_layers" type="int | None" default="None">
+  Total number of linear layers. Required when using the keyword argument form.
+</ParamField>
+
+<ParamField path="dropout" type="float | list[float]" default="0.0">
+  Dropout probability. Can be a single value or a per-layer list.
+</ParamField>
+
+<ParamField path="norm" type="str | Callable | None" default='"batch_norm"'>
+  Normalization applied between layers. Defaults to `batch_norm`. Set to `None` to disable.
+</ParamField>
+
+<ParamField path="plain_last" type="bool" default="True">
+  If `True`, no activation, normalization, or dropout is applied after the last layer.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import MLP
+
+# From channel list
+mlp = MLP([64, 128, 64, 10])
+
+# From keyword arguments
+mlp = MLP(in_channels=64, hidden_channels=128, out_channels=10,
+          num_layers=3, dropout=0.1, norm='layer_norm')
+
+out = mlp(x)  # [num_nodes, 10]
+```
+
+</Accordion>
+
+<Accordion title="PNA — Principal Neighbourhood Aggregation">
+
+From ["Principal Neighbourhood Aggregation for Graph Nets"](https://arxiv.org/abs/2004.05718) (Corso et al., 2020). Uses `PNAConv` layers which combine multiple aggregators and scalers for richer neighborhood representations. Requires a pre-computed degree histogram for the scaler computation.
+
+**Signature:**
+```python
+PNA(in_channels, hidden_channels, num_layers, out_channels=None,
+    dropout=0.0, act='relu', norm=None, jk=None, **kwargs)
+```
+
+Key `**kwargs` passed to each `PNAConv` layer:
+
+<ParamField path="aggregators" type="list[str]">
+  List of aggregators to use. Options: `"mean"`, `"min"`, `"max"`, `"std"`, `"var"`, `"sum"`.
+</ParamField>
+
+<ParamField path="scalers" type="list[str]">
+  List of scalers. Options: `"identity"`, `"amplification"`, `"attenuation"`, `"linear"`, `"inverse_linear"`.
+</ParamField>
+
+<ParamField path="deg" type="torch.Tensor">
+  Pre-computed degree histogram over the training set. Shape `[max_degree + 1]`.
+</ParamField>
+
+<ParamField path="edge_dim" type="int | None" default="None">
+  Size of edge features to incorporate. Set to the edge feature dimension if your graph has edge attributes.
+</ParamField>
+
+**Usage:**
+```python
+import torch
+from torch_geometric.nn import PNA
+from torch_geometric.utils import degree
+
+# Compute degree histogram over training set
+deg = torch.zeros(10, dtype=torch.long)
+for data in train_dataset:
+    d = degree(data.edge_index[1], num_nodes=data.num_nodes, dtype=torch.long)
+    deg += torch.bincount(d, minlength=deg.numel())
+
+model = PNA(
+    in_channels=dataset.num_features,
+    hidden_channels=75,
+    num_layers=4,
+    out_channels=dataset.num_classes,
+    aggregators=['mean', 'min', 'max', 'std'],
+    scalers=['identity', 'amplification', 'attenuation'],
+    deg=deg,
+)
+```
+
+</Accordion>
+
+<Accordion title="EdgeCNN — Dynamic Graph CNN">
+
+From ["Dynamic Graph CNN for Learning on Point Clouds"](https://arxiv.org/abs/1801.07829) (Wang et al., 2019). Stacks `EdgeConv` layers which dynamically construct the graph from node features using kNN in feature space. Well-suited for 3D point cloud processing.
+
+**Signature:**
+```python
+EdgeCNN(in_channels, hidden_channels, num_layers, out_channels=None,
+        dropout=0.0, act='relu', norm=None, jk=None, **kwargs)
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input node features (e.g., 3 for raw XYZ coordinates).
+</ParamField>
+
+<ParamField path="hidden_channels" type="int">
+  Number of hidden features per `EdgeConv` layer.
+</ParamField>
+
+<ParamField path="num_layers" type="int">
+  Number of `EdgeConv` layers.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn import EdgeCNN
+from torch_geometric.transforms import KNNGraph
+
+# Build a kNN graph from point cloud positions
+transform = KNNGraph(k=20)
+data = transform(data)
+
+model = EdgeCNN(
+    in_channels=3,
+    hidden_channels=64,
+    num_layers=3,
+    out_channels=10,  # 10-class classification
+)
+out = model(data.x, data.edge_index)  # [num_nodes, 10]
+```
+
+</Accordion>
+
+</AccordionGroup>

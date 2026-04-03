@@ -1,0 +1,161 @@
+---
+title: "Mini-Batching"
+description: "How PyTorch Geometric batches multiple graphs for efficient mini-batch training."
+---
+
+Training neural networks requires mini-batching, but graphs in a dataset can have different numbers of nodes and edges — you cannot simply stack them into a fixed-size tensor as you would with images.
+
+## PyG's approach: sparse block-diagonal composition
+
+PyG batches multiple graphs by composing their adjacency matrices into a single **sparse block-diagonal matrix** and concatenating their node/edge feature matrices along the node dimension:
+
+$$
+\mathbf{A} = \begin{bmatrix} \mathbf{A}_1 & & \\ & \ddots & \\ & & \mathbf{A}_n \end{bmatrix}, \quad
+\mathbf{X} = \begin{bmatrix} \mathbf{X}_1 \\ \vdots \\ \mathbf{X}_n \end{bmatrix}
+$$
+
+This means graphs of different sizes can coexist in one batch with zero padding — every graph keeps its true structure. The resulting batched object is itself a valid `Data` object with a larger `edge_index` and `x`.
+
+## `DataLoader` for mini-batch training
+
+`torch_geometric.loader.DataLoader` handles all of this automatically. It wraps a PyG `Dataset` and produces batched graphs on each iteration.
+
+```python
+from torch_geometric.datasets import TUDataset
+from torch_geometric.loader import DataLoader
+
+dataset = TUDataset(root='/tmp/ENZYMES', name='ENZYMES', use_node_attr=True)
+loader = DataLoader(dataset, batch_size=32, shuffle=True)
+
+for batch in loader:
+    # batch is a Batch object — a single large graph made of 32 small ones
+    print(batch)
+    # DataBatch(batch=[1082], edge_index=[2, 4066], x=[1082, 21], y=[32])
+    print(batch.num_graphs)  # 32
+```
+
+`DataLoader` accepts the same arguments as PyTorch's `DataLoader` (`num_workers`, `pin_memory`, etc.).
+
+## The `batch` attribute
+
+Every batched object includes a `batch` attribute — a 1-D column vector of length `num_nodes` that maps each node to the index of its graph within the batch:
+
+$$
+\mathrm{batch} = {\begin{bmatrix} 0 & \cdots & 0 & 1 & \cdots & n-2 & n-1 & \cdots & n-1 \end{bmatrix}}^{\top}
+$$
+
+For example, if graph 0 has 3 nodes and graph 1 has 4 nodes:
+
+```
+batch = [0, 0, 0, 1, 1, 1, 1]
+```
+
+You can use this vector to perform any operation that requires knowing which nodes belong to which graph.
+
+## Graph-level aggregation with `scatter`
+
+To compute a single vector per graph (e.g., for graph classification), aggregate node features grouped by the `batch` vector:
+
+```python
+from torch_geometric.utils import scatter
+from torch_geometric.datasets import TUDataset
+from torch_geometric.loader import DataLoader
+
+dataset = TUDataset(root='/tmp/ENZYMES', name='ENZYMES', use_node_attr=True)
+loader = DataLoader(dataset, batch_size=32, shuffle=True)
+
+for data in loader:
+    # Average all node features within each graph
+    graph_features = scatter(data.x, data.batch, dim=0, reduce='mean')
+    print(graph_features.size())
+    # torch.Size([32, 21])  — one 21-dim vector per graph
+```
+
+The `reduce` argument accepts `'sum'`, `'mean'`, `'max'`, `'min'`, or `'mul'`.
+
+## Global pooling layers
+
+PyG provides ready-made pooling layers for common graph-level readout patterns:
+
+```python
+from torch_geometric.nn import global_mean_pool, global_add_pool
+
+# Inside your model's forward pass:
+def forward(self, x, edge_index, batch):
+    x = self.conv(x, edge_index)
+
+    # Pool node embeddings into a single graph embedding
+    graph_emb = global_mean_pool(x, batch)   # mean over all nodes
+    # or:
+    graph_emb = global_add_pool(x, batch)    # sum over all nodes
+
+    return self.classifier(graph_emb)
+```
+
+Both functions are equivalent to calling `scatter` with `reduce='mean'` or `reduce='sum'` respectively, but are the idiomatic PyG approach.
+
+## Full graph classification example
+
+```python
+import torch
+import torch.nn.functional as F
+from torch_geometric.nn import GCNConv, global_mean_pool
+from torch_geometric.datasets import TUDataset
+from torch_geometric.loader import DataLoader
+
+dataset = TUDataset(root='/tmp/ENZYMES', name='ENZYMES', use_node_attr=True)
+loader = DataLoader(dataset, batch_size=32, shuffle=True)
+
+class GraphClassifier(torch.nn.Module):
+    def __init__(self, in_channels, hidden_channels, num_classes):
+        super().__init__()
+        self.conv1 = GCNConv(in_channels, hidden_channels)
+        self.conv2 = GCNConv(hidden_channels, hidden_channels)
+        self.lin = torch.nn.Linear(hidden_channels, num_classes)
+
+    def forward(self, x, edge_index, batch):
+        x = self.conv1(x, edge_index).relu()
+        x = self.conv2(x, edge_index).relu()
+        x = global_mean_pool(x, batch)       # [batch_size, hidden_channels]
+        return self.lin(x)
+
+model = GraphClassifier(
+    in_channels=dataset.num_node_features,
+    hidden_channels=64,
+    num_classes=dataset.num_classes,
+)
+
+optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+
+for data in loader:
+    optimizer.zero_grad()
+    out = model(data.x, data.edge_index, data.batch)
+    loss = F.cross_entropy(out, data.y)
+    loss.backward()
+    optimizer.step()
+```
+
+## Manually batching graphs
+
+<Tip>
+Use `Batch.from_data_list()` when you need to construct a batch programmatically — for example, when sampling subgraphs or building custom collation logic — without a `DataLoader`.
+</Tip>
+
+```python
+from torch_geometric.data import Data, Batch
+
+graph1 = Data(x=torch.randn(3, 16), edge_index=torch.tensor([[0,1],[1,2]]))
+graph2 = Data(x=torch.randn(5, 16), edge_index=torch.tensor([[0,1,2],[1,2,3]]))
+
+batch = Batch.from_data_list([graph1, graph2])
+print(batch.batch)
+# tensor([0, 0, 0, 1, 1, 1, 1, 1])
+
+# Recover individual graphs
+graphs = batch.to_data_list()
+```
+
+## Related resources
+
+- [DataLoader API reference](/api/loader) — full parameter list and heterogeneous data loaders
+- [Training GNN models](/guides/training-gnn-models) — complete training loop examples for node and graph tasks

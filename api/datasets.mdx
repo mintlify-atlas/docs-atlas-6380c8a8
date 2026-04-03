@@ -1,0 +1,470 @@
+---
+title: "Built-in Datasets"
+description: "API reference for the 100+ benchmark datasets available in torch_geometric.datasets."
+---
+
+PyG provides more than 100 benchmark datasets that download, process, and cache themselves automatically. On first access a dataset fetches its raw files, converts them to `Data` objects, and saves the processed files to disk. Subsequent accesses load the cached version directly.
+
+```python
+from torch_geometric.datasets import Planetoid
+
+# Downloads to /tmp/Cora/raw, processes to /tmp/Cora/processed
+dataset = Planetoid(root='/tmp/Cora', name='Cora')
+
+print(len(dataset))               # 1 (single graph)
+print(dataset.num_node_features)  # 1433
+print(dataset.num_classes)        # 7
+
+data = dataset[0]   # torch_geometric.data.Data object
+print(data)
+# Data(x=[2708, 1433], edge_index=[2, 10556], y=[2708],
+#      train_mask=[2708], val_mask=[2708], test_mask=[2708])
+```
+
+<Note>
+  All datasets accept `transform` and `pre_transform` arguments. `pre_transform` runs once at processing time; `transform` runs on every item access and is suitable for data augmentation.
+</Note>
+
+---
+
+<AccordionGroup>
+  <Accordion title="Citation networks">
+    Homogeneous graphs of academic papers connected by citation edges. Nodes carry bag-of-words features; labels are paper topics.
+
+    **Planetoid**
+
+    The Cora, Citeseer, and Pubmed citation benchmarks from Yang et al. (2016). Includes standard public/full/random train/val/test splits.
+
+    ```python
+    from torch_geometric.datasets import Planetoid
+
+    dataset = Planetoid(root='/tmp/Cora', name='Cora')
+    # name: 'Cora' | 'CiteSeer' | 'PubMed'
+    # split: 'public' | 'full' | 'geom-gcn' | 'random'
+
+    data = dataset[0]
+    print(data.num_nodes)   # 2708 (Cora)
+    print(data.num_edges)   # 10556
+    ```
+
+    <ParamField path="root" type="str" required>
+      Root directory for caching raw and processed files.
+    </ParamField>
+
+    <ParamField path="name" type="str" required>
+      Dataset name: `'Cora'`, `'CiteSeer'`, or `'PubMed'`.
+    </ParamField>
+
+    <ParamField path="split" type="str" default="public">
+      Train/val/test split strategy. `'public'` uses the original 20-nodes-per-class training set.
+    </ParamField>
+
+    <ParamField path="transform" type="callable">
+      Transform applied on every access.
+    </ParamField>
+
+    <ParamField path="pre_transform" type="callable">
+      Transform applied once before saving.
+    </ParamField>
+
+    ---
+
+    **CitationFull**
+
+    Full versions of the citation networks (CoraFull, CiteSeer, DBLP, PubMed) with larger node counts and no predefined splits.
+
+    ```python
+    from torch_geometric.datasets import CitationFull
+
+    dataset = CitationFull(root='/tmp/CitationFull', name='Cora')
+    # name: 'Cora' | 'Cora_ML' | 'CiteSeer' | 'DBLP' | 'PubMed'
+    ```
+
+    **Coauthor**
+
+    Co-authorship graphs from the Microsoft Academic Graph. Nodes are authors; edges connect authors who co-wrote a paper.
+
+    ```python
+    from torch_geometric.datasets import Coauthor
+
+    dataset = Coauthor(root='/tmp/Coauthor', name='CS')
+    # name: 'CS' | 'Physics'
+    ```
+  </Accordion>
+
+  <Accordion title="Social networks and web graphs">
+    Large-scale graphs from social platforms and the web. Typically used for node classification or link prediction on graphs that do not fit in GPU memory.
+
+    **Reddit**
+
+    Posts from Reddit as nodes; edges connect posts that the same user commented on. Widely used as a large-graph inductive learning benchmark (232k nodes, 114M edges).
+
+    ```python
+    from torch_geometric.datasets import Reddit
+
+    dataset = Reddit(root='/tmp/Reddit')
+    data = dataset[0]
+    print(data.num_nodes)   # 232,965
+    print(data.num_edges)   # 114,615,892
+    ```
+
+    **Flickr**
+
+    Images from Flickr as nodes; edges connect images that share common properties. Used for large-graph node classification.
+
+    ```python
+    from torch_geometric.datasets import Flickr
+
+    dataset = Flickr(root='/tmp/Flickr')
+    data = dataset[0]
+    print(data.num_nodes)   # 89,250
+    ```
+
+    **GitHub**
+
+    Social network of GitHub developers with star/follow edges. Node classification task predicts whether a developer is a web or ML developer.
+
+    ```python
+    from torch_geometric.datasets import GitHub
+
+    dataset = GitHub(root='/tmp/GitHub')
+    ```
+
+    **WikiCS**
+
+    Wikipedia articles as nodes; hyperlinks as edges. 10 predefined train/val/test splits for robust evaluation.
+
+    ```python
+    from torch_geometric.datasets import WikiCS
+
+    dataset = WikiCS(root='/tmp/WikiCS')
+    ```
+
+    **WebKB**
+
+    University web pages (Cornell, Texas, Wisconsin) with hyperlink edges.
+
+    ```python
+    from torch_geometric.datasets import WebKB
+
+    dataset = WebKB(root='/tmp/WebKB', name='Cornell')
+    # name: 'Cornell' | 'Texas' | 'Wisconsin'
+    ```
+  </Accordion>
+
+  <Accordion title="Molecular and chemistry datasets">
+    Graphs where nodes are atoms and edges are chemical bonds. Used for molecular property prediction and regression.
+
+    **QM9**
+
+    130,831 small organic molecules with up to 9 heavy atoms. Each molecule has 19 quantum-chemical regression targets (energy, dipole moment, etc.).
+
+    ```python
+    from torch_geometric.datasets import QM9
+
+    dataset = QM9(root='/tmp/QM9')
+    data = dataset[0]
+    print(data.z)       # Atomic numbers [num_atoms]
+    print(data.pos)     # 3D coordinates  [num_atoms, 3]
+    print(data.y)       # 19 targets       [1, 19]
+    ```
+
+    <ParamField path="root" type="str" required>
+      Root directory for caching.
+    </ParamField>
+
+    <ParamField path="transform" type="callable">
+      Transform applied on every access. Commonly used to select a subset of the 19 targets.
+    </ParamField>
+
+    ---
+
+    **ZINC**
+
+    250,000 molecular graphs for graph-level regression. A standard subset of 12,000 molecules is available via `subset=True`.
+
+    ```python
+    from torch_geometric.datasets import ZINC
+
+    train_dataset = ZINC(root='/tmp/ZINC', subset=True, split='train')
+    val_dataset   = ZINC(root='/tmp/ZINC', subset=True, split='val')
+    test_dataset  = ZINC(root='/tmp/ZINC', subset=True, split='test')
+    ```
+
+    <ParamField path="subset" type="bool" default="False">
+      If `True`, uses the 12k-molecule subset instead of the full 250k dataset.
+    </ParamField>
+
+    <ParamField path="split" type="str" default="train">
+      Data split: `'train'`, `'val'`, or `'test'`.
+    </ParamField>
+
+    ---
+
+    **MoleculeNet**
+
+    Collection of 10+ molecular benchmark datasets (ESOL, FreeSolv, Lipophilicity, HIV, BACE, BBBP, Tox21, ToxCast, SIDER, ClinTox, MUV).
+
+    ```python
+    from torch_geometric.datasets import MoleculeNet
+
+    dataset = MoleculeNet(root='/tmp/MoleculeNet', name='ESOL')
+    # name: 'ESOL' | 'FreeSolv' | 'Lipo' | 'PCBA' | 'MUV' |
+    #        'HIV' | 'BACE' | 'BBBP' | 'Tox21' | 'ToxCast' |
+    #        'SIDER' | 'ClinTox'
+    ```
+
+    **PCQM4Mv2**
+
+    Large-scale molecular dataset from the OGB-LSC challenge. ~3.8M molecules with HOMO-LUMO gap regression targets.
+
+    ```python
+    from torch_geometric.datasets import PCQM4Mv2
+
+    dataset = PCQM4Mv2(root='/tmp/PCQM4Mv2', split='train')
+    ```
+  </Accordion>
+
+  <Accordion title="Graph classification benchmarks">
+    Collections of small graphs with graph-level labels. Standard benchmarks for comparing graph classification methods.
+
+    **TUDataset**
+
+    Over 120 graph classification datasets from the TU Dortmund collection. Covers bioinformatics (MUTAG, PROTEINS, ENZYMES, D&D), social networks (COLLAB, REDDIT-BINARY, IMDB-B), and more.
+
+    ```python
+    from torch_geometric.datasets import TUDataset
+
+    dataset = TUDataset(root='/tmp/TUDataset', name='MUTAG')
+    print(len(dataset))               # 188
+    print(dataset.num_node_features)  # 7
+    print(dataset.num_classes)        # 2
+
+    data = dataset[0]
+    print(data.num_nodes)  # varies per molecule
+    ```
+
+    <ParamField path="name" type="str" required>
+      Dataset name, e.g. `'MUTAG'`, `'PROTEINS'`, `'ENZYMES'`, `'IMDB-B'`, `'COLLAB'`, `'DD'`, `'NCI1'`.
+    </ParamField>
+
+    <ParamField path="use_node_attr" type="bool" default="False">
+      Include continuous node attributes in addition to one-hot node labels.
+    </ParamField>
+
+    <ParamField path="use_edge_attr" type="bool" default="False">
+      Include edge attributes when available.
+    </ParamField>
+
+    <ParamField path="cleaned" type="bool" default="False">
+      Use the cleaned version of the dataset that removes isomorphic duplicates.
+    </ParamField>
+
+    ---
+
+    **GNNBenchmarkDataset**
+
+    Standardized benchmarks from Dwivedi et al. with fixed train/val/test splits and reproducible settings.
+
+    ```python
+    from torch_geometric.datasets import GNNBenchmarkDataset
+
+    dataset = GNNBenchmarkDataset(root='/tmp', name='MNIST', split='train')
+    # name: 'MNIST' | 'CIFAR10' | 'PATTERN' | 'CLUSTER' |
+    #        'TSP' | 'CSL'
+    ```
+
+    **LRGBDataset**
+
+    Long-Range Graph Benchmark with five datasets that require long-range dependencies (Peptides-func, Peptides-struct, PascalVOC-SP, COCO-SP, PCQM-Contact).
+
+    ```python
+    from torch_geometric.datasets import LRGBDataset
+
+    dataset = LRGBDataset(root='/tmp/LRGB', name='Peptides-func', split='train')
+    ```
+  </Accordion>
+
+  <Accordion title="Heterogeneous graphs">
+    Graphs with multiple node and edge types. Returns `HeteroData` objects.
+
+    **IMDB**
+
+    Movie–actor–director heterogeneous graph. The task is to classify movies into three genres.
+
+    ```python
+    from torch_geometric.datasets import IMDB
+
+    dataset = IMDB(root='/tmp/IMDB')
+    data = dataset[0]
+    # HeteroData with node types: movie, actor, director
+
+    print(data.metadata())
+    # (['movie', 'director', 'actor'],
+    #  [('movie', 'to', 'director'), ('movie', 'to', 'actor'),
+    #   ('director', 'to', 'movie'), ('actor', 'to', 'movie')])
+    ```
+
+    **DBLP**
+
+    Academic network with authors, papers, terms, and conferences. Node classification on the author node type.
+
+    ```python
+    from torch_geometric.datasets import DBLP
+
+    dataset = DBLP(root='/tmp/DBLP')
+    data = dataset[0]
+    print(data['author'].num_nodes)   # 4,057
+    print(data['paper'].num_nodes)    # 14,328
+    ```
+
+    **OGB_MAG**
+
+    Microsoft Academic Graph from OGB. Papers, authors, institutions, and fields of study with four relation types.
+
+    ```python
+    from torch_geometric.datasets import OGB_MAG
+
+    dataset = OGB_MAG(root='/tmp/OGB_MAG')
+    data = dataset[0]
+    print(data['paper'].num_nodes)  # 736,389
+    ```
+
+    **MovieLens**
+
+    User–movie bipartite graph with rating edges. Used for recommendation system benchmarks.
+
+    ```python
+    from torch_geometric.datasets import MovieLens100K
+
+    dataset = MovieLens100K(root='/tmp/MovieLens100K')
+    data = dataset[0]
+    # HeteroData with 'user' and 'movie' node types
+    ```
+  </Accordion>
+
+  <Accordion title="Point clouds and 3D meshes">
+    3D geometric datasets where each sample is a point cloud or mesh. Nodes carry 3D coordinates; used for 3D shape classification and segmentation.
+
+    **ModelNet**
+
+    CAD models from 10 or 40 object categories sampled as point clouds.
+
+    ```python
+    from torch_geometric.datasets import ModelNet
+
+    train_dataset = ModelNet(root='/tmp/ModelNet10', name='10', train=True)
+    test_dataset  = ModelNet(root='/tmp/ModelNet10', name='10', train=False)
+
+    data = train_dataset[0]
+    print(data.pos.shape)   # [num_points, 3]
+    print(data.y.item())    # class index (0–9)
+    ```
+
+    <ParamField path="name" type="str" required>
+      `'10'` for ModelNet10 or `'40'` for ModelNet40.
+    </ParamField>
+
+    <ParamField path="train" type="bool" default="True">
+      Load the training (`True`) or test (`False`) split.
+    </ParamField>
+
+    <ParamField path="transform" type="callable">
+      Typically `T.SamplePoints(1024)` to sample a fixed number of points from the mesh surface.
+    </ParamField>
+
+    ---
+
+    **ShapeNet**
+
+    17,000 3D shapes across 16 categories with per-point part segmentation labels.
+
+    ```python
+    from torch_geometric.datasets import ShapeNet
+    import torch_geometric.transforms as T
+
+    dataset = ShapeNet(
+        root='/tmp/ShapeNet',
+        categories=['Airplane', 'Car'],
+        transform=T.SamplePoints(2048),
+    )
+
+    data = dataset[0]
+    print(data.pos.shape)   # [2048, 3]
+    print(data.y.shape)     # [2048]  per-point labels
+    ```
+
+    <ParamField path="categories" type="list">
+      List of shape categories to include. `None` loads all 16 categories.
+    </ParamField>
+
+    **S3DIS**
+
+    Stanford Large-Area Indoor Spaces. Point cloud segmentation of 6 large-scale indoor areas.
+
+    ```python
+    from torch_geometric.datasets import S3DIS
+
+    dataset = S3DIS(root='/tmp/S3DIS', test_area=5)
+    ```
+  </Accordion>
+
+  <Accordion title="Synthetic and utility datasets">
+    Programmatically generated datasets useful for debugging, ablations, and testing GNN expressiveness.
+
+    **FakeDataset**
+
+    Generates random homogeneous graphs with configurable sizes. Useful for rapid prototyping without downloading real data.
+
+    ```python
+    from torch_geometric.datasets import FakeDataset
+
+    dataset = FakeDataset(
+        num_graphs=100,
+        avg_num_nodes=20,
+        avg_degree=4,
+        num_channels=16,
+        num_classes=5,
+    )
+    ```
+
+    **FakeHeteroDataset**
+
+    Generates random `HeteroData` graphs.
+
+    ```python
+    from torch_geometric.datasets import FakeHeteroDataset
+
+    dataset = FakeHeteroDataset(num_graphs=50)
+    ```
+
+    **StochasticBlockModelDataset**
+
+    Graphs drawn from a stochastic block model. Useful for community detection benchmarks.
+
+    ```python
+    from torch_geometric.datasets import StochasticBlockModelDataset
+
+    dataset = StochasticBlockModelDataset(
+        root='/tmp/SBM',
+        block_sizes=[50, 50, 50],
+        edge_probs=[[0.7, 0.05, 0.05],
+                    [0.05, 0.7, 0.05],
+                    [0.05, 0.05, 0.7]],
+        num_graphs=200,
+    )
+    ```
+
+    **KarateClub**
+
+    Zachary's Karate Club social network. A single 34-node graph commonly used in introductory examples.
+
+    ```python
+    from torch_geometric.datasets import KarateClub
+
+    dataset = KarateClub()
+    data = dataset[0]
+    print(data.num_nodes)  # 34
+    ```
+  </Accordion>
+</AccordionGroup>

@@ -1,0 +1,272 @@
+---
+title: "Creating Custom Datasets"
+description: "How to wrap your own graph data in a PyTorch Geometric dataset."
+---
+
+Although PyG ships with many built-in datasets, you will often need to wrap your own data — whether self-recorded, proprietary, or in a format PyG does not yet support. This guide walks through both dataset base classes and shows a minimal working example for each.
+
+## Base classes
+
+PyG provides two abstract base classes for datasets:
+
+<CardGroup cols={2}>
+  <Card title="InMemoryDataset" icon="database">
+    For datasets that fit entirely in CPU memory. All graphs are collated into a single object and loaded at construction time.
+  </Card>
+  <Card title="Dataset" icon="hard-drive">
+    For large datasets where each graph is saved and loaded individually from disk on demand. Follows the torchvision convention.
+  </Card>
+</CardGroup>
+
+Both classes accept a `root` folder that is split into two sub-directories:
+
+- `root/raw/` — where downloaded source files live
+- `root/processed/` — where processed `Data` objects are saved
+
+## Creating an `InMemoryDataset`
+
+<Steps>
+  <Step title="Inherit from InMemoryDataset">
+    Import the base class and `download_url`, which handles downloading and extracting archives.
+
+    ```python
+    import torch
+    from torch_geometric.data import InMemoryDataset, Data, download_url
+    ```
+  </Step>
+
+  <Step title="Declare raw and processed file names">
+    PyG checks for these files to decide whether to skip downloading or processing. If the files already exist, the corresponding method is not called.
+
+    ```python
+    @property
+    def raw_file_names(self):
+        # Files that must exist in self.raw_dir to skip download()
+        return ['molecules.csv']
+
+    @property
+    def processed_file_names(self):
+        # Files that must exist in self.processed_dir to skip process()
+        return ['data.pt']
+    ```
+  </Step>
+
+  <Step title="Implement download()">
+    Download your raw data into `self.raw_dir`. You can use `download_url` for HTTP sources.
+
+    ```python
+    def download(self):
+        download_url('https://example.com/molecules.csv', self.raw_dir)
+    ```
+  </Step>
+
+  <Step title="Implement process()">
+    Read the raw files, build a list of `Data` objects, optionally apply `pre_filter` and `pre_transform`, then call `self.save()` to persist everything.
+
+    ```python
+    def process(self):
+        import pandas as pd
+        df = pd.read_csv(self.raw_paths[0])
+
+        data_list = []
+        for _, row in df.iterrows():
+            x = torch.tensor(row['node_features'], dtype=torch.float)
+            edge_index = torch.tensor(row['edge_index'], dtype=torch.long)
+            y = torch.tensor([row['label']], dtype=torch.long)
+            data_list.append(Data(x=x, edge_index=edge_index, y=y))
+
+        if self.pre_filter is not None:
+            data_list = [d for d in data_list if self.pre_filter(d)]
+
+        if self.pre_transform is not None:
+            data_list = [self.pre_transform(d) for d in data_list]
+
+        self.save(data_list, self.processed_paths[0])
+    ```
+
+    <Note>
+      `self.save()` was introduced in PyG 2.4. It unifies the older pattern of
+      `torch.save(self.collate(data_list), ...)` into a single call and also
+      handles the internal `self.data` / `self.slices` bookkeeping automatically
+      via `self.load()`.
+    </Note>
+  </Step>
+
+  <Step title="Load the processed data in __init__">
+    Call `self.load()` after `super().__init__()` so the dataset is ready to use immediately.
+
+    ```python
+    def __init__(self, root, transform=None, pre_transform=None, pre_filter=None):
+        super().__init__(root, transform, pre_transform, pre_filter)
+        self.load(self.processed_paths[0])
+    ```
+  </Step>
+</Steps>
+
+### Minimal working example
+
+The following synthetic dataset generates 100 random graphs without requiring any download step:
+
+```python
+import torch
+from torch_geometric.data import InMemoryDataset, Data
+
+
+class SyntheticGraphDataset(InMemoryDataset):
+    """100 random graphs with 10 nodes and random binary labels."""
+
+    def __init__(self, root, transform=None, pre_transform=None):
+        super().__init__(root, transform, pre_transform)
+        self.load(self.processed_paths[0])
+
+    @property
+    def raw_file_names(self):
+        return []  # No download needed
+
+    @property
+    def processed_file_names(self):
+        return ['synthetic.pt']
+
+    def download(self):
+        pass  # Nothing to download
+
+    def process(self):
+        data_list = []
+        for _ in range(100):
+            num_nodes = 10
+            # Random node features: shape [10, 16]
+            x = torch.randn(num_nodes, 16)
+            # Random edges: shape [2, 20]
+            edge_index = torch.randint(0, num_nodes, (2, 20))
+            # Random binary label
+            y = torch.randint(0, 2, (1,))
+            data_list.append(Data(x=x, edge_index=edge_index, y=y))
+
+        self.save(data_list, self.processed_paths[0])
+
+
+# Usage
+dataset = SyntheticGraphDataset(root='/tmp/synthetic')
+print(f'Dataset size: {len(dataset)}')   # 100
+print(f'First graph: {dataset[0]}')
+```
+
+## Creating a large on-disk `Dataset`
+
+When your dataset is too large for RAM, inherit from `Dataset` instead. Each graph is saved as an individual `.pt` file and loaded on the fly.
+
+```python
+import os.path as osp
+import torch
+from torch_geometric.data import Dataset, Data, download_url
+
+
+class LargeGraphDataset(Dataset):
+    def __init__(self, root, transform=None, pre_transform=None, pre_filter=None):
+        super().__init__(root, transform, pre_transform, pre_filter)
+
+    @property
+    def raw_file_names(self):
+        return ['raw_graphs.csv']
+
+    @property
+    def processed_file_names(self):
+        # One file per graph
+        return [f'data_{i}.pt' for i in range(self.len())]
+
+    def download(self):
+        download_url('https://example.com/raw_graphs.csv', self.raw_dir)
+
+    def process(self):
+        import pandas as pd
+        df = pd.read_csv(self.raw_paths[0])
+
+        for idx, row in df.iterrows():
+            data = Data(
+                x=torch.tensor(row['node_features'], dtype=torch.float),
+                edge_index=torch.tensor(row['edge_index'], dtype=torch.long),
+                y=torch.tensor([row['label']], dtype=torch.long),
+            )
+
+            if self.pre_filter is not None and not self.pre_filter(data):
+                continue
+
+            if self.pre_transform is not None:
+                data = self.pre_transform(data)
+
+            torch.save(data, osp.join(self.processed_dir, f'data_{idx}.pt'))
+
+    def len(self):
+        return len(self.processed_file_names)
+
+    def get(self, idx):
+        return torch.load(osp.join(self.processed_dir, f'data_{idx}.pt'))
+```
+
+## Applying transforms
+
+Both base classes accept three transform arguments:
+
+| Argument | When applied | Best for |
+|---|---|---|
+| `transform` | At access time (dynamic) | Data augmentation, on-the-fly normalization |
+| `pre_transform` | Once, before saving to disk | Heavy precomputation (e.g., computing graph features) |
+| `pre_filter` | Once, before saving to disk | Excluding graphs by size, label, or other criteria |
+
+```python
+import torch_geometric.transforms as T
+
+# Apply Laplacian positional encodings once at preprocessing time
+dataset = SyntheticGraphDataset(
+    root='/tmp/synthetic',
+    pre_transform=T.AddLaplacianEigenvectorPE(k=8, attr_name='pe'),
+    transform=T.NormalizeFeatures(),  # Applied every access
+)
+```
+
+<Tip>
+  Use `pre_filter` to exclude graphs before they are written to disk. For example,
+  to keep only graphs with at least 5 nodes:
+
+  ```python
+  dataset = SyntheticGraphDataset(
+      root='/tmp/synthetic',
+      pre_filter=lambda data: data.num_nodes >= 5,
+  )
+  ```
+
+  This saves disk space and speeds up future data loading compared to filtering
+  at training time.
+</Tip>
+
+<Note>
+  PyG caches whether processing was already done by checking for the presence of
+  `processed_file_names`. To force reprocessing — for example after changing your
+  `process()` logic — delete the `processed/` directory inside your dataset root,
+  or pass `force_reload=True` to the constructor.
+
+  ```bash
+  rm -rf /tmp/synthetic/processed/
+  ```
+</Note>
+
+## Skipping download and process
+
+If your data is already on disk, you can omit both methods entirely. Simply pass `root=None` and skip overriding `download` and `process`:
+
+```python
+from torch_geometric.data import Data
+from torch_geometric.loader import DataLoader
+
+# Build graphs directly in memory — no dataset class required
+data_list = [
+    Data(x=torch.randn(10, 16), edge_index=torch.randint(0, 10, (2, 20)))
+    for _ in range(100)
+]
+loader = DataLoader(data_list, batch_size=32, shuffle=True)
+```
+
+## Related resources
+
+- [Data handling concepts](/concepts/data-handling)
+- [Dataset API reference](/api/datasets)

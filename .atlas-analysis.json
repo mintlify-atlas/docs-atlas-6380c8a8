@@ -1,0 +1,127 @@
+{
+  "projectType": "ai-ml",
+  "projectName": "PyTorch Geometric",
+  "projectDescription": "A Graph Neural Network library for PyTorch that provides easy-to-use implementations of state-of-the-art GNN models, layers, datasets, and utilities for deep learning on graphs and other irregular structures.",
+  "theme": "palm",
+  "primaryColor": "#3C82F6",
+  "lightColor": "#EFF6FF",
+  "darkColor": "#1D4ED8",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/data-handling",
+              "concepts/message-passing",
+              "concepts/heterogeneous-graphs",
+              "concepts/batching"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/creating-datasets",
+              "guides/creating-gnn-layers",
+              "guides/training-gnn-models",
+              "guides/graph-transformers",
+              "guides/scalable-gnns"
+            ]
+          },
+          {
+            "group": "Advanced Topics",
+            "pages": [
+              "advanced/explainability",
+              "advanced/distributed-training",
+              "advanced/compile-support",
+              "advanced/graphgym"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Neural Networks",
+            "pages": [
+              "api/nn-conv",
+              "api/nn-models",
+              "api/nn-aggr",
+              "api/nn-norm",
+              "api/nn-pool"
+            ]
+          },
+          {
+            "group": "Data & Datasets",
+            "pages": [
+              "api/data",
+              "api/datasets",
+              "api/transforms",
+              "api/loader"
+            ]
+          },
+          {
+            "group": "Utilities",
+            "pages": [
+              "api/utils",
+              "api/explain",
+              "api/metrics"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "50+ GNN layer implementations (GCNConv, GATConv, SAGEConv, TransformerConv, etc.)",
+    "MessagePassing base class for custom GNN layer development",
+    "Heterogeneous graph support with HGTConv and metadata-driven conversions",
+    "Mini-batch DataLoader with graph-level batching using sparse block-diagonal adjacency",
+    "100+ benchmark datasets (Planetoid, TUDatasets, QM9, OGB, etc.)",
+    "Graph transforms for data augmentation and preprocessing",
+    "Scalable GNN training via neighbor sampling (NeighborLoader, GraphSAINT, etc.)",
+    "GNN explainability with GNNExplainer, CaptumExplainer, and AttentionExplainer",
+    "torch.compile and TorchScript support for production deployment",
+    "GraphGym framework for systematic GNN experiment design",
+    "Distributed training for large-scale graphs",
+    "LLM integration for graph-based RAG applications"
+  ],
+  "publicApiSurface": [
+    "torch_geometric.data.Data",
+    "torch_geometric.data.HeteroData",
+    "torch_geometric.data.Batch",
+    "torch_geometric.datasets.Planetoid",
+    "torch_geometric.datasets.TUDataset",
+    "torch_geometric.loader.DataLoader",
+    "torch_geometric.loader.NeighborLoader",
+    "torch_geometric.nn.conv.MessagePassing",
+    "torch_geometric.nn.conv.GCNConv",
+    "torch_geometric.nn.conv.GATConv",
+    "torch_geometric.nn.conv.SAGEConv",
+    "torch_geometric.nn.conv.GINConv",
+    "torch_geometric.nn.conv.TransformerConv",
+    "torch_geometric.nn.conv.HGTConv",
+    "torch_geometric.nn.models.GCN",
+    "torch_geometric.nn.models.GAT",
+    "torch_geometric.nn.models.GraphSAGE",
+    "torch_geometric.transforms.Compose",
+    "torch_geometric.transforms.NormalizeFeatures",
+    "torch_geometric.transforms.RandomLinkSplit",
+    "torch_geometric.explain.Explainer",
+    "torch_geometric.explain.GNNExplainer",
+    "torch_geometric.utils.scatter",
+    "torch_geometric.utils.to_networkx",
+    "torch_geometric.compile"
+  ]
+}

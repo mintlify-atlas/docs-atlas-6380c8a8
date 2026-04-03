@@ -1,0 +1,161 @@
+---
+title: "Message Passing"
+description: "Understanding the MessagePassing base class and how GNN layers are implemented in PyG."
+---
+
+Graph Neural Networks (GNNs) are built around the concept of **message passing**: each node aggregates information from its neighbors and uses that to update its own representation. PyTorch Geometric formalizes this with the `MessagePassing` base class.
+
+## The message passing framework
+
+A single message passing step can be written as:
+
+$$
+\mathbf{x}_i^{\prime} = \gamma_{\mathbf{\Theta}} \left( \mathbf{x}_i, \bigoplus_{j \in \mathcal{N}(i)} \phi_{\mathbf{\Theta}} \left(\mathbf{x}_i, \mathbf{x}_j, \mathbf{e}_{j,i}\right) \right)
+$$
+
+Where:
+- $\phi$ is the **message function** — computes a message from each neighbor $j$ to node $i$
+- $\bigoplus$ is a **permutation-invariant aggregation** — sum, mean, max, etc.
+- $\gamma$ is the **update function** — updates node $i$'s embedding using its old embedding and the aggregated messages
+
+## The `MessagePassing` base class
+
+All GNN layers in PyG subclass `torch_geometric.nn.conv.MessagePassing`. You instantiate it with an aggregation scheme and then implement the layer-specific logic by overriding a small set of methods.
+
+```python
+from torch_geometric.nn import MessagePassing
+
+class MyConv(MessagePassing):
+    def __init__(self):
+        super().__init__(aggr='sum')  # or 'mean', 'max', 'add'
+```
+
+### Key methods
+
+<AccordionGroup>
+  <Accordion title="propagate(edge_index, **kwargs)">
+    The main entry point for message passing. Call this inside `forward()`. It orchestrates the full pipeline: lifting node features onto edges, calling `message()`, calling `aggregate()`, and calling `update()`.
+
+    ```python
+    def forward(self, x, edge_index):
+        return self.propagate(edge_index, x=x)
+    ```
+
+    Any keyword argument passed to `propagate()` is available inside `message()` and `update()`.
+  </Accordion>
+
+  <Accordion title="message(**kwargs)">
+    Defines what message each source node $j$ sends to its target neighbor $i$. Arguments suffixed with `_j` automatically receive the source-node values; arguments suffixed with `_i` receive the target-node values.
+
+    ```python
+    def message(self, x_j):
+        # x_j: features of source nodes, shape [num_edges, num_features]
+        return x_j
+    ```
+  </Accordion>
+
+  <Accordion title="aggregate(inputs, index)">
+    Aggregates the incoming messages for each target node. The default implementation uses the aggregation scheme specified in `__init__` (`aggr='sum'` etc.). Override only if you need custom aggregation logic.
+  </Accordion>
+
+  <Accordion title="update(aggr_out, **kwargs)">
+    Transforms the aggregated messages into the final node embedding. Receives the aggregation output as its first argument, plus any keyword arguments originally passed to `propagate()`.
+
+    ```python
+    def update(self, aggr_out):
+        # aggr_out: shape [num_nodes, num_features]
+        return aggr_out
+    ```
+  </Accordion>
+</AccordionGroup>
+
+### Aggregation schemes
+
+Pass the `aggr` argument to the constructor to select the aggregation function:
+
+| Value | Effect |
+|---|---|
+| `"sum"` / `"add"` | Sum messages from all neighbors |
+| `"mean"` | Average messages from all neighbors |
+| `"max"` | Take the element-wise maximum |
+
+You can also pass any `torch_geometric.nn.aggr.Aggregation` module, or a list of strings to concatenate multiple aggregations.
+
+## Naming convention: `_i` and `_j` suffixes
+
+When you list a parameter in `message()` with a `_j` suffix, PyG automatically gathers the corresponding tensor using the source-node indices from `edge_index`. The `_i` suffix does the same for target nodes.
+
+```python
+def message(self, x_i, x_j, edge_attr):
+    # x_i: [num_edges, F] — target node features
+    # x_j: [num_edges, F] — source node features
+    # edge_attr: [num_edges, D] — edge features (passed as-is)
+    return torch.cat([x_i, x_j, edge_attr], dim=-1)
+```
+
+<Tip>
+The `flow` parameter controls which direction indices are interpreted. The default is `"source_to_target"`, meaning messages travel from `edge_index[0]` (source) to `edge_index[1]` (target). Set `flow="target_to_source"` to reverse this — useful when working with transposes of adjacency matrices.
+</Tip>
+
+## Complete example: EdgeConv
+
+The following is a full implementation of `EdgeConv` (from the paper [*Dynamic Graph CNN for Learning on Point Clouds*](https://arxiv.org/abs/1801.07829)). It computes messages as a function of the concatenation of each pair of node features and aggregates them with max-pooling:
+
+```python
+import torch
+from torch import Tensor
+from torch_geometric.nn import MessagePassing
+
+class EdgeConv(MessagePassing):
+    def __init__(self, nn):
+        super().__init__(aggr='max')  # max aggregation
+        self.nn = nn
+
+    def forward(self, x: Tensor, edge_index: Tensor) -> Tensor:
+        # x: [num_nodes, num_features]
+        # edge_index: [2, num_edges]
+        return self.propagate(edge_index, x=x)
+
+    def message(self, x_i: Tensor, x_j: Tensor) -> Tensor:
+        # x_i: target node features, [num_edges, F]
+        # x_j: source node features, [num_edges, F]
+        edge_features = torch.cat([x_i, x_j - x_i], dim=-1)
+        return self.nn(edge_features)
+```
+
+## Custom GNN layer: a simple example
+
+Here is a minimal GNN layer that linearly transforms neighbor features and sums them at each node:
+
+```python
+import torch
+import torch.nn as nn
+from torch_geometric.nn import MessagePassing
+from torch_geometric.utils import add_self_loops, degree
+
+class SimpleGNNConv(MessagePassing):
+    def __init__(self, in_channels, out_channels):
+        super().__init__(aggr='add')
+        self.linear = nn.Linear(in_channels, out_channels)
+
+    def forward(self, x, edge_index):
+        # Add self-loops so every node receives its own features
+        edge_index, _ = add_self_loops(edge_index, num_nodes=x.size(0))
+
+        # Degree-normalize (D^{-1/2} A D^{-1/2})
+        row, col = edge_index
+        deg = degree(col, x.size(0), dtype=x.dtype)
+        deg_inv_sqrt = deg.pow(-0.5)
+        deg_inv_sqrt[deg_inv_sqrt == float('inf')] = 0
+        norm = deg_inv_sqrt[row] * deg_inv_sqrt[col]
+
+        return self.propagate(edge_index, x=x, norm=norm)
+
+    def message(self, x_j, norm):
+        return norm.view(-1, 1) * self.linear(x_j)
+```
+
+## Related resources
+
+- [Creating GNN Layers](/guides/creating-gnn-layers) — step-by-step guide to implementing custom operators
+- [nn.conv API reference](/api/nn-conv) — all built-in convolution layers

@@ -1,0 +1,129 @@
+---
+title: "Data Handling"
+description: "How PyTorch Geometric represents graphs using the Data class, and how to work with graph data."
+---
+
+A graph models pairwise relations (edges) between objects (nodes). In PyTorch Geometric (PyG), a single graph is represented by an instance of `torch_geometric.data.Data`, a flexible container that stores node features, edge connectivity, labels, and any other attributes your task requires.
+
+## The `Data` class
+
+The `Data` class holds the following standard attributes:
+
+| Attribute | Shape | Description |
+|---|---|---|
+| `data.x` | `[num_nodes, num_node_features]` | Node feature matrix |
+| `data.edge_index` | `[2, num_edges]`, dtype `torch.long` | Graph connectivity in COO format |
+| `data.edge_attr` | `[num_edges, num_edge_features]` | Edge feature matrix |
+| `data.y` | arbitrary | Target labels — node-level `[num_nodes, *]` or graph-level `[1, *]` |
+| `data.pos` | `[num_nodes, num_dimensions]` | Node position matrix |
+
+<Note>
+None of these attributes are required. The `Data` object is not restricted to these attributes either — you can add any custom attribute, for example `data.face` to store triangle connectivity from a 3D mesh as a `[3, num_faces]` tensor.
+</Note>
+
+### Creating a `Data` object
+
+The example below creates an unweighted, undirected graph with 3 nodes and 4 edges (2 undirected edges, each stored in both directions). Each node has a single scalar feature.
+
+```python
+import torch
+from torch_geometric.data import Data
+
+edge_index = torch.tensor(
+    [[0, 1, 1, 2],
+     [1, 0, 2, 1]],
+    dtype=torch.long,
+)
+x = torch.tensor([[-1], [0], [1]], dtype=torch.float)
+
+data = Data(x=x, edge_index=edge_index)
+# Data(edge_index=[2, 4], x=[3, 1])
+```
+
+`edge_index` uses **COO format**: the first row holds source node indices and the second row holds destination node indices. If you have a list of edge tuples, transpose and call `.contiguous()` before passing it in:
+
+```python
+edge_index = torch.tensor(
+    [[0, 1],
+     [1, 0],
+     [1, 2],
+     [2, 1]],
+    dtype=torch.long,
+)
+data = Data(x=x, edge_index=edge_index.t().contiguous())
+```
+
+## Utility properties and methods
+
+`Data` exposes several convenience properties that are inferred automatically from the stored tensors:
+
+```python
+data.num_nodes          # 3
+data.num_edges          # 4
+data.num_node_features  # 1
+
+data.has_isolated_nodes()  # False
+data.has_self_loops()      # False
+data.is_directed()         # False
+```
+
+You can also iterate over attributes, check membership, and print the object for a quick summary:
+
+```python
+print(data.keys())
+# ['x', 'edge_index']
+
+'edge_attr' in data
+# False
+
+for key, value in data:
+    print(f'{key}: {value.shape}')
+```
+
+### Validating a `Data` object
+
+Before training, confirm that `edge_index` only references valid node indices (in the range `{0, ..., num_nodes - 1}`):
+
+```python
+data.validate(raise_on_error=True)
+```
+
+## Moving data to the GPU
+
+`Data` supports the standard PyTorch `.to()`, `.cuda()`, and `.cpu()` methods to move all tensors at once:
+
+```python
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+data = data.to(device)
+```
+
+## Batching multiple graphs
+
+When working with datasets of multiple graphs, use `Batch.from_data_list()` to merge them into a single disconnected graph with a block-diagonal adjacency structure:
+
+```python
+from torch_geometric.data import Batch
+
+graph1 = Data(x=torch.randn(3, 16), edge_index=torch.tensor([[0,1],[1,2]]))
+graph2 = Data(x=torch.randn(5, 16), edge_index=torch.tensor([[0,1,2],[1,2,3]]))
+
+batch = Batch.from_data_list([graph1, graph2])
+# DataBatch(x=[8, 16], edge_index=[2, 5], batch=[8])
+```
+
+The `batch` attribute is a column vector mapping each node to its graph index. See the [Mini-Batching](/concepts/batching) page for details on using `DataLoader` during training.
+
+## Adding custom attributes
+
+Because `Data` behaves like a dictionary, you can attach any tensor as a named attribute:
+
+```python
+data.train_mask = torch.tensor([True, False, True])
+data.edge_weight = torch.rand(data.num_edges)
+```
+
+Custom attributes are automatically moved to GPU with `.to()` and are included when the object is batched by `DataLoader`.
+
+## Full API reference
+
+For a complete list of methods and properties, see the [Data API reference](/api/data).

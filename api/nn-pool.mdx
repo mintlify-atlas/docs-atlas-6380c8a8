@@ -1,0 +1,324 @@
+---
+title: "Pooling Layers"
+description: "API reference for graph pooling operations in torch_geometric.nn.pool."
+---
+
+`torch_geometric.nn.pool` provides two categories of pooling operations for graph neural networks:
+
+- **Global pooling** — collapses all node features in a graph into a single graph-level vector (used for graph classification readout).
+- **Hierarchical pooling** — coarsens the graph by selectively keeping or merging nodes, producing a smaller graph at each stage (used in graph U-Net architectures).
+
+---
+
+## Global Pooling Functions
+
+Global pooling functions map from a set of node features to a single graph-level representation. They are the standard readout layer in graph classification networks. All three functions have the same signature:
+
+```python
+global_add_pool(x, batch, size=None)
+global_mean_pool(x, batch, size=None)
+global_max_pool(x, batch, size=None)
+```
+
+<ParamField path="x" type="torch.Tensor">
+  Node feature matrix of shape `[num_nodes, num_features]`.
+</ParamField>
+
+<ParamField path="batch" type="torch.Tensor | None">
+  Batch vector of shape `[num_nodes]` that assigns each node to a graph in the batch. Values are integers in `{0, ..., B-1}` where `B` is the number of graphs.
+</ParamField>
+
+<ParamField path="size" type="int | None" default="None">
+  Number of graphs `B` in the batch. Automatically inferred from `batch` if not provided.
+</ParamField>
+
+| Function | Operation | Output |
+|----------|-----------|--------|
+| `global_add_pool` | `Σ_{i: batch[i]=g} x_i` | Sum of all node features per graph |
+| `global_mean_pool` | `(1/N_g) Σ x_i` | Mean of node features per graph |
+| `global_max_pool` | `max_{i: batch[i]=g} x_i` | Feature-wise max per graph |
+
+**Graph classification readout example:**
+```python
+import torch
+import torch.nn.functional as F
+from torch_geometric.nn import GCNConv
+from torch_geometric.nn import global_mean_pool, global_add_pool
+
+class GraphClassifier(torch.nn.Module):
+    def __init__(self, in_channels, hidden_channels, num_classes):
+        super().__init__()
+        self.conv1 = GCNConv(in_channels, hidden_channels)
+        self.conv2 = GCNConv(hidden_channels, hidden_channels)
+        self.lin = torch.nn.Linear(hidden_channels, num_classes)
+
+    def forward(self, x, edge_index, batch):
+        # Node-level message passing
+        x = self.conv1(x, edge_index).relu()
+        x = F.dropout(x, p=0.5, training=self.training)
+        x = self.conv2(x, edge_index).relu()
+
+        # Global readout: [num_nodes, hidden] → [num_graphs, hidden]
+        x = global_mean_pool(x, batch)
+
+        # Classification head
+        return self.lin(x)  # [num_graphs, num_classes]
+```
+
+---
+
+## Hierarchical Pooling Layers
+
+Hierarchical pooling layers coarsen the graph by removing or merging nodes and reconnecting the remaining graph. They typically return a tuple of `(x, edge_index, edge_weight, batch, perm, score)`.
+
+<AccordionGroup>
+
+<Accordion title="TopKPooling — Score-Based Top-K Selection">
+
+From ["Graph U-Nets"](https://arxiv.org/abs/1905.05178), ["Towards Sparse Hierarchical Graph Classifiers"](https://arxiv.org/abs/1811.01287), and ["Understanding Attention and Generalization in Graph Neural Networks"](https://arxiv.org/abs/1905.02850). Selects the top-k nodes based on a learned projection score, then gates the selected node features with those scores.
+
+If `min_score` is `None`:
+```
+y = σ(X p / ||p||),   i = top_k(y),   X' = (X ⊙ tanh(y))_i,   A' = A_{i,i}
+```
+
+If `min_score` is set:
+```
+y = softmax(X p),   i = {j : y_j > min_score},   X' = (X ⊙ y)_i,   A' = A_{i,i}
+```
+
+**Signature:**
+```python
+TopKPooling(in_channels, ratio=0.5, min_score=None, multiplier=1.0,
+            nonlinearity='tanh')
+```
+
+<ParamField path="in_channels" type="int">
+  Size of each input node feature vector.
+</ParamField>
+
+<ParamField path="ratio" type="float | int" default="0.5">
+  Pooling ratio used to compute `k = ceil(ratio * N)` nodes to keep. If an `int`, specifies `k` directly. Ignored when `min_score` is set.
+</ParamField>
+
+<ParamField path="min_score" type="float | None" default="None">
+  Minimum attention score threshold. Nodes with scores below this threshold are dropped. When set, `ratio` is ignored.
+</ParamField>
+
+<ParamField path="multiplier" type="float" default="1.0">
+  Coefficient by which pooled features are multiplied. Useful for training stability with large graphs.
+</ParamField>
+
+<ParamField path="nonlinearity" type="str | Callable" default='"tanh"'>
+  Non-linearity `σ` applied to the projection scores before gating the features.
+</ParamField>
+
+**Usage:**
+```python
+import torch
+from torch_geometric.nn.pool import TopKPooling
+
+pool = TopKPooling(in_channels=64, ratio=0.5)
+
+# x: [num_nodes, 64], edge_index: [2, num_edges], batch: [num_nodes]
+x, edge_index, edge_weight, batch, perm, score = pool(x, edge_index, batch=batch)
+# x: [k, 64], edge_index: [2, num_edges_after_pool]
+```
+
+</Accordion>
+
+<Accordion title="SAGPooling — Self-Attention Graph Pooling">
+
+From ["Self-Attention Graph Pooling"](https://arxiv.org/abs/1904.08082) (Lee et al., 2019). Extends `TopKPooling` by using a GNN layer to compute node scores, allowing the pooling decisions to be informed by the graph structure rather than a simple linear projection.
+
+```
+y = GNN(X, A),   i = top_k(y),   X' = (X ⊙ tanh(y))_i,   A' = A_{i,i}
+```
+
+**Signature:**
+```python
+SAGPooling(in_channels, ratio=0.5, GNN=GraphConv, min_score=None,
+           multiplier=1.0, nonlinearity='tanh', **kwargs)
+```
+
+<ParamField path="in_channels" type="int">
+  Size of each input node feature vector.
+</ParamField>
+
+<ParamField path="ratio" type="float | int" default="0.5">
+  Pooling ratio or absolute number of nodes to keep.
+</ParamField>
+
+<ParamField path="GNN" type="type" default="GraphConv">
+  GNN class used to compute node attention scores. Supports `GraphConv`, `GCNConv`, `GATConv`, or `SAGEConv`. Must accept `(in_channels, 1)` constructor arguments.
+</ParamField>
+
+<ParamField path="min_score" type="float | None" default="None">
+  Minimum node score threshold. When set, all nodes below this score are dropped.
+</ParamField>
+
+<ParamField path="multiplier" type="float" default="1.0">
+  Coefficient multiplied to pooled node features.
+</ParamField>
+
+<ParamField path="nonlinearity" type="str | Callable" default='"tanh"'>
+  Non-linearity applied to GNN scores before gating.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.pool import SAGPooling
+from torch_geometric.nn import GCNConv
+
+pool = SAGPooling(in_channels=64, ratio=0.5, GNN=GCNConv)
+
+x, edge_index, edge_weight, batch, perm, score = pool(
+    x, edge_index, batch=batch
+)
+# Returned x has approximately 0.5 * num_nodes rows
+```
+
+</Accordion>
+
+<Accordion title="EdgePooling — Edge Contraction Pooling">
+
+From ["Towards Graph Pooling by Edge Contraction"](https://graphreason.github.io/papers/17.pdf) and ["Edge Contraction Pooling for Graph Neural Networks"](https://arxiv.org/abs/1905.10990). Contracts edges iteratively based on learned edge scores. Each contracted edge merges its two endpoint nodes into a single node, producing a coarser graph.
+
+**Signature:**
+```python
+EdgePooling(in_channels, edge_score_method=None, dropout=0.0,
+            add_to_edge_score=0.5)
+```
+
+<ParamField path="in_channels" type="int">
+  Size of each input node feature vector.
+</ParamField>
+
+<ParamField path="edge_score_method" type="Callable | None" default="None">
+  Function that maps raw edge scores to normalized scores. Options include:
+  - `EdgePooling.compute_edge_score_softmax` (default)
+  - `EdgePooling.compute_edge_score_tanh`
+  - `EdgePooling.compute_edge_score_sigmoid`
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability applied to edge scores during training.
+</ParamField>
+
+<ParamField path="add_to_edge_score" type="float" default="0.5">
+  Constant added to each edge score. Positive values improve unpooling stability by preventing zero-scored edges.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.pool import EdgePooling
+
+pool = EdgePooling(in_channels=64, dropout=0.2)
+
+# Returns a named tuple with x, edge_index, batch, and unpool_info
+out = pool(x, edge_index, batch=batch)
+x_pooled = out.x
+edge_index_pooled = out.edge_index
+batch_pooled = out.batch
+
+# Unpooling (reconstruction)
+x_unpooled = pool.unpool(x_pooled, out.unpool_info)
+```
+
+</Accordion>
+
+<Accordion title="ASAPooling — Adaptive Structure-Aware Pooling">
+
+From ["ASAP: Adaptive Structure Aware Pooling for Learning Hierarchical Graph Representations"](https://arxiv.org/abs/1911.07979) (Ranjan et al., 2020). Computes node selection scores using both local graph structure (via a GNN) and neighborhood attention, making the pooling adaptive to the graph topology.
+
+**Signature:**
+```python
+ASAPooling(in_channels, ratio=0.5, GNN=None, dropout=0.0,
+           negative_slope=0.2, add_self_loops=False, **kwargs)
+```
+
+<ParamField path="in_channels" type="int">
+  Size of each input node feature vector.
+</ParamField>
+
+<ParamField path="ratio" type="float | int" default="0.5">
+  Pooling ratio `k = ceil(ratio * N)` or absolute node count to retain.
+</ParamField>
+
+<ParamField path="GNN" type="type | None" default="None">
+  Optional GNN layer class for intra-cluster property learning. If `None`, only the ASAP attention mechanism is used for scoring. Accepts `GraphConv`, `GCNConv`, or any GNN supporting `edge_weight`.
+</ParamField>
+
+<ParamField path="dropout" type="float" default="0.0">
+  Dropout probability on normalized attention coefficients.
+</ParamField>
+
+<ParamField path="negative_slope" type="float" default="0.2">
+  LeakyReLU negative slope for the attention mechanism.
+</ParamField>
+
+<ParamField path="add_self_loops" type="bool" default="False">
+  If `True`, adds self-loops to the coarsened graph.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.pool import ASAPooling
+from torch_geometric.nn import GCNConv
+
+pool = ASAPooling(in_channels=64, ratio=0.5, GNN=GCNConv, dropout=0.1)
+
+x, edge_index, edge_weight, batch, perm = pool(x, edge_index, batch=batch)
+# x: [ceil(0.5 * num_nodes), 64]
+```
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Hierarchical Pooling in a Full Model
+
+Here is an example of a complete hierarchical graph classification model using `SAGPooling` as intermediate pooling layers:
+
+```python
+import torch
+import torch.nn.functional as F
+from torch_geometric.nn import GCNConv, SAGPooling
+from torch_geometric.nn import global_mean_pool, global_add_pool
+
+class HierarchicalGCN(torch.nn.Module):
+    def __init__(self, in_channels, hidden_channels, num_classes):
+        super().__init__()
+        self.conv1 = GCNConv(in_channels, hidden_channels)
+        self.pool1 = SAGPooling(hidden_channels, ratio=0.8)
+
+        self.conv2 = GCNConv(hidden_channels, hidden_channels)
+        self.pool2 = SAGPooling(hidden_channels, ratio=0.8)
+
+        self.conv3 = GCNConv(hidden_channels, hidden_channels)
+        self.lin = torch.nn.Linear(hidden_channels * 2, num_classes)
+
+    def forward(self, x, edge_index, batch):
+        # First GNN + pooling block
+        x = self.conv1(x, edge_index).relu()
+        x, edge_index, _, batch, _, _ = self.pool1(x, edge_index, batch=batch)
+        x1 = torch.cat([global_mean_pool(x, batch),
+                         global_add_pool(x, batch)], dim=1)
+
+        # Second GNN + pooling block
+        x = self.conv2(x, edge_index).relu()
+        x, edge_index, _, batch, _, _ = self.pool2(x, edge_index, batch=batch)
+        x2 = torch.cat([global_mean_pool(x, batch),
+                         global_add_pool(x, batch)], dim=1)
+
+        # Third GNN block (no pooling)
+        x = self.conv3(x, edge_index).relu()
+        x3 = torch.cat([global_mean_pool(x, batch),
+                         global_add_pool(x, batch)], dim=1)
+
+        # Aggregate across hierarchy levels and classify
+        x = x1 + x2 + x3
+        return self.lin(x)  # [num_graphs, num_classes]
+```

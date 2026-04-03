@@ -1,0 +1,101 @@
+---
+title: "Installation"
+description: "How to install PyTorch Geometric for your PyTorch and CUDA version."
+---
+
+## Requirements
+
+- **Python** >= 3.10 (3.10, 3.11, 3.12, 3.13, and 3.14 are supported)
+- **PyTorch** >= 1.13 (install this first — see below)
+
+<Note>
+  PyG does not install PyTorch for you. You must install PyTorch first from [pytorch.org](https://pytorch.org/get-started/locally/) and select the version matching your operating system and CUDA version before proceeding.
+</Note>
+
+## Installation steps
+
+<Steps>
+  <Step title="Install PyTorch">
+    Visit [pytorch.org](https://pytorch.org/get-started/locally/) and follow the instructions for your platform and CUDA version. For example, to install PyTorch 2.x with CUDA 12.1:
+
+    ```bash
+    pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+    ```
+
+    For a CPU-only installation:
+
+    ```bash
+    pip install torch torchvision torchaudio
+    ```
+  </Step>
+
+  <Step title="Install PyTorch Geometric">
+    Once PyTorch is installed, install PyG with pip:
+
+    ```bash
+    pip install torch-geometric
+    ```
+
+    This installs the core library along with its required dependencies: `aiohttp`, `fsspec`, `jinja2`, `numpy`, `psutil`, `pyparsing`, `requests`, `tqdm`, and `xxhash`.
+  </Step>
+
+  <Step title="Install optional dependencies (if needed)">
+    PyG provides several optional extras for specific use cases. Install only what you need:
+
+    <CodeGroup>
+
+    ```bash graphgym
+    pip install torch-geometric[graphgym]
+    ```
+
+    ```bash modelhub
+    pip install torch-geometric[modelhub]
+    ```
+
+    ```bash benchmark
+    pip install torch-geometric[benchmark]
+    ```
+
+    ```bash rag
+    pip install torch-geometric[rag]
+    ```
+
+    ```bash full
+    pip install torch-geometric[full]
+    ```
+
+    </CodeGroup>
+  </Step>
+
+  <Step title="Verify the installation">
+    Open a Python interpreter and confirm PyG is installed correctly:
+
+    ```python
+    import torch_geometric
+    print(torch_geometric.__version__)
+    # 2.8.0
+    ```
+  </Step>
+</Steps>
+
+## Optional dependencies reference
+
+| Extra | Included packages | Use case |
+|-------|-------------------|----------|
+| `graphgym` | `protobuf<4.21`, `pytorch-lightning`, `yacs` | GraphGym experiment framework |
+| `modelhub` | `huggingface_hub` | Download pretrained models from Hugging Face |
+| `benchmark` | `matplotlib`, `networkx`, `pandas`, `wandb` | Benchmarking and experiment tracking |
+| `rag` | `transformers`, `datasets`, `peft`, `accelerate`, `torchmetrics`, `sentencepiece`, `pcst_fast`, `pandas` | Retrieval-augmented generation on graphs |
+| `full` | All of the above plus `scipy`, `scikit-learn`, `rdkit`, `networkx`, `sympy`, `trimesh`, and more | Complete feature set for research |
+
+## Optional C++ extensions
+
+For maximum performance on sparse operations, you can install [`pyg-lib`](https://github.com/pyg-team/pyg-lib), which provides optimized CUDA kernels. This is entirely optional — PyG falls back to native PyTorch operations when `pyg-lib` is not present.
+
+```bash
+pip install pyg-lib -f https://data.pyg.org/whl/torch-2.4.0+cu121.html
+```
+
+<Warning>
+  Replace `torch-2.4.0` and `cu121` with the exact PyTorch version and CUDA version you have installed. Mismatches will cause import errors.
+</Warning>

@@ -1,0 +1,707 @@
+---
+title: "Utility Functions"
+description: "API reference for utility functions in torch_geometric.utils."
+---
+
+The `torch_geometric.utils` module provides utility functions for graph manipulation, format conversion, and data augmentation. These functions operate on the standard PyG `edge_index` tensor of shape `[2, num_edges]` and are composable with any PyG data pipeline.
+
+```python
+from torch_geometric.utils import add_self_loops, to_networkx, negative_sampling
+```
+
+---
+
+<AccordionGroup>
+
+  <Accordion title="Graph manipulation">
+
+    Functions for transforming the structure of a graph in-place or returning a modified copy.
+
+    ```python
+    import torch
+    from torch_geometric.utils import (
+        add_self_loops,
+        remove_self_loops,
+        add_remaining_self_loops,
+        to_undirected,
+        coalesce,
+        sort_edge_index,
+        subgraph,
+    )
+
+    edge_index = torch.tensor([[0, 1, 1, 2],
+                               [1, 0, 2, 1]])
+
+    # Add self-loops to every node
+    ei, _ = add_self_loops(edge_index, num_nodes=3)
+
+    # Remove any existing self-loops
+    ei, _ = remove_self_loops(edge_index)
+
+    # Make the graph undirected (adds reverse edges)
+    ei = to_undirected(edge_index, num_nodes=3)
+
+    # Extract the subgraph induced by nodes 0 and 1
+    subset = torch.tensor([0, 1])
+    sub_ei, _, _ = subgraph(subset, edge_index, relabel_nodes=True)
+    ```
+
+    ---
+
+    #### `add_self_loops`
+
+    ```python
+    add_self_loops(
+        edge_index,
+        edge_attr=None,
+        fill_value='add',
+        num_nodes=None,
+    )
+    ```
+
+    Adds a self-loop `(i, i)` for every node `i` that does not already have one. Returns the updated `(edge_index, edge_attr)` tuple.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="edge_attr" type="Tensor, optional">
+      Edge feature matrix with shape `[num_edges, num_features]`. Self-loop attributes are filled according to `fill_value`.
+    </ParamField>
+    <ParamField path="fill_value" type="float or str">
+      The value to assign to new self-loop edge attributes. Use `'add'` to sum existing attributes, `'mean'` for the mean, or a scalar to fill with a constant. Default: `'add'`.
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The number of nodes. Inferred from `edge_index` if not provided.
+    </ParamField>
+
+    ---
+
+    #### `remove_self_loops`
+
+    ```python
+    remove_self_loops(edge_index, edge_attr=None)
+    ```
+
+    Removes all self-loop edges `(i, i)` from `edge_index`. Returns the updated `(edge_index, edge_attr)` tuple.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="edge_attr" type="Tensor, optional">
+      Edge feature matrix with shape `[num_edges, num_features]`.
+    </ParamField>
+
+    ---
+
+    #### `add_remaining_self_loops`
+
+    ```python
+    add_remaining_self_loops(
+        edge_index,
+        edge_attr=None,
+        fill_value='add',
+        num_nodes=None,
+    )
+    ```
+
+    Adds self-loops only for nodes that do not already have one. Existing self-loops are preserved unchanged. Returns `(edge_index, edge_attr)`.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="edge_attr" type="Tensor, optional">
+      Edge feature matrix with shape `[num_edges, num_features]`.
+    </ParamField>
+    <ParamField path="fill_value" type="float or str">
+      Attribute value for newly added self-loops. Default: `'add'`.
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The number of nodes.
+    </ParamField>
+
+    ---
+
+    #### `to_undirected`
+
+    ```python
+    to_undirected(edge_index, edge_attr=None, num_nodes=None, reduce='add')
+    ```
+
+    Converts a directed graph to an undirected one by adding the reverse edge `(j, i)` for each directed edge `(i, j)`. Duplicate edges are merged using `reduce`. Returns `(edge_index, edge_attr)`.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="edge_attr" type="Tensor, optional">
+      Edge feature matrix with shape `[num_edges, num_features]`.
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The number of nodes.
+    </ParamField>
+    <ParamField path="reduce" type="str">
+      Aggregation method for merging duplicate edges (`'add'`, `'mean'`, `'min'`, `'max'`). Default: `'add'`.
+    </ParamField>
+
+    ---
+
+    #### `coalesce`
+
+    ```python
+    coalesce(edge_index, edge_attr=None, num_nodes=None, reduce='add')
+    ```
+
+    Removes duplicate edges and sorts `edge_index` in row-major order. When duplicate edges exist their attributes are aggregated using `reduce`. Returns `(edge_index, edge_attr)`.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="edge_attr" type="Tensor, optional">
+      Edge feature matrix with shape `[num_edges, num_features]`.
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The number of nodes.
+    </ParamField>
+    <ParamField path="reduce" type="str">
+      Aggregation for duplicate edge attributes. Default: `'add'`.
+    </ParamField>
+
+    ---
+
+    #### `sort_edge_index`
+
+    ```python
+    sort_edge_index(
+        edge_index,
+        edge_attr=None,
+        num_nodes=None,
+        sort_by_row=True,
+    )
+    ```
+
+    Sorts `edge_index` and the optional `edge_attr` in row-major (or column-major) order. Returns `(edge_index, edge_attr)`.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="edge_attr" type="Tensor, optional">
+      Edge feature matrix with shape `[num_edges, num_features]`.
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The number of nodes.
+    </ParamField>
+    <ParamField path="sort_by_row" type="bool">
+      Sort by source node (row-major) when `True`, or by destination node when `False`. Default: `True`.
+    </ParamField>
+
+    ---
+
+    #### `subgraph`
+
+    ```python
+    subgraph(
+        subset,
+        edge_index,
+        edge_attr=None,
+        relabel_nodes=False,
+        num_nodes=None,
+    )
+    ```
+
+    Returns the induced subgraph containing only the nodes in `subset` and the edges between them. Returns `(edge_index, edge_attr, edge_mask)`.
+
+    <ParamField path="subset" type="Tensor or list[int]">
+      Node indices or boolean mask identifying the nodes to keep.
+    </ParamField>
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="edge_attr" type="Tensor, optional">
+      Edge feature matrix with shape `[num_edges, num_features]`.
+    </ParamField>
+    <ParamField path="relabel_nodes" type="bool">
+      When `True`, relabels retained node indices to `[0, num_retained_nodes)`. Default: `False`.
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The number of nodes.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="Graph statistics">
+
+    Functions that compute or check properties of a graph without modifying it.
+
+    ```python
+    import torch
+    from torch_geometric.utils import (
+        degree,
+        contains_self_loops,
+        contains_isolated_nodes,
+        is_undirected,
+    )
+
+    edge_index = torch.tensor([[0, 1, 1, 2],
+                               [1, 0, 2, 1]])
+
+    # Node in-degrees as a float tensor
+    deg = degree(edge_index[1], num_nodes=3, dtype=torch.float)
+    # tensor([1., 2., 1.])
+
+    print(contains_self_loops(edge_index))    # False
+    print(contains_isolated_nodes(edge_index, num_nodes=4))  # True (node 3)
+    print(is_undirected(edge_index))          # True
+    ```
+
+    ---
+
+    #### `degree`
+
+    ```python
+    degree(index, num_nodes=None, dtype=None)
+    ```
+
+    Computes the degree of each node from a one-dimensional `index` tensor (typically the source or destination row of `edge_index`). Returns a tensor of shape `[num_nodes]`.
+
+    <ParamField path="index" type="Tensor">
+      A 1-D tensor of node indices, typically `edge_index[0]` (out-degree) or `edge_index[1]` (in-degree).
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The total number of nodes. Inferred as `index.max() + 1` if not provided.
+    </ParamField>
+    <ParamField path="dtype" type="torch.dtype, optional">
+      The dtype of the output tensor. Defaults to `torch.long`.
+    </ParamField>
+
+    ---
+
+    #### `contains_self_loops`
+
+    ```python
+    contains_self_loops(edge_index) -> bool
+    ```
+
+    Returns `True` if `edge_index` contains at least one self-loop `(i, i)`.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+
+    ---
+
+    #### `contains_isolated_nodes`
+
+    ```python
+    contains_isolated_nodes(edge_index, num_nodes=None) -> bool
+    ```
+
+    Returns `True` if there is at least one node with no incident edges.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The total number of nodes. Required if isolated nodes have indices larger than the maximum in `edge_index`.
+    </ParamField>
+
+    ---
+
+    #### `is_undirected`
+
+    ```python
+    is_undirected(edge_index, edge_attr=None, num_nodes=None) -> bool
+    ```
+
+    Returns `True` if for every edge `(i, j)` there also exists a reverse edge `(j, i)` with the same attribute.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="edge_attr" type="Tensor, optional">
+      Edge feature matrix with shape `[num_edges, num_features]`. When provided, the reverse edge must also share the same attributes.
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The number of nodes.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="Conversion">
+
+    Functions to convert between PyG `Data` objects and other graph representations.
+
+    ```python
+    import torch
+    from torch_geometric.data import Data
+    from torch_geometric.utils import (
+        to_networkx,
+        from_networkx,
+        to_scipy_sparse_matrix,
+        from_scipy_sparse_matrix,
+        to_dense_adj,
+    )
+
+    # Build a simple graph
+    edge_index = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])
+    data = Data(edge_index=edge_index, num_nodes=3)
+
+    # Round-trip through NetworkX
+    G = to_networkx(data, to_undirected=True)
+    data2 = from_networkx(G)
+
+    # Sparse matrix formats
+    A = to_scipy_sparse_matrix(edge_index, num_nodes=3)
+    ei, ea = from_scipy_sparse_matrix(A)
+
+    # Dense adjacency matrix (batch-aware)
+    adj = to_dense_adj(edge_index, max_num_nodes=3)
+    # shape: [1, 3, 3]
+    ```
+
+    ---
+
+    #### `to_networkx`
+
+    ```python
+    to_networkx(
+        data,
+        node_attrs=None,
+        edge_attrs=None,
+        to_undirected=False,
+        remove_self_loops=False,
+    )
+    ```
+
+    Converts a `torch_geometric.data.Data` object to a `networkx.DiGraph` (or `networkx.Graph` if `to_undirected=True`). Node and edge attributes listed in `node_attrs` and `edge_attrs` are transferred as NetworkX node/edge data.
+
+    <ParamField path="data" type="Data">
+      The PyG data object to convert.
+    </ParamField>
+    <ParamField path="node_attrs" type="list[str], optional">
+      Names of node-level attributes in `data` to copy into the NetworkX graph.
+    </ParamField>
+    <ParamField path="edge_attrs" type="list[str], optional">
+      Names of edge-level attributes in `data` to copy into the NetworkX graph.
+    </ParamField>
+    <ParamField path="to_undirected" type="bool">
+      When `True`, returns a `networkx.Graph` instead of a `networkx.DiGraph`. Default: `False`.
+    </ParamField>
+    <ParamField path="remove_self_loops" type="bool">
+      When `True`, self-loops are dropped from the converted graph. Default: `False`.
+    </ParamField>
+
+    ---
+
+    #### `from_networkx`
+
+    ```python
+    from_networkx(G, group_node_attrs=None, group_edge_attrs=None)
+    ```
+
+    Converts a `networkx.Graph` or `networkx.DiGraph` to a `torch_geometric.data.Data` object. Node and edge attributes stored on the NetworkX graph are automatically transferred as tensors.
+
+    <ParamField path="G" type="networkx.Graph">
+      The NetworkX graph to convert.
+    </ParamField>
+    <ParamField path="group_node_attrs" type="list[str] or 'all', optional">
+      Node attribute names to stack into a single `x` feature matrix. Pass `'all'` to group every numeric node attribute.
+    </ParamField>
+    <ParamField path="group_edge_attrs" type="list[str] or 'all', optional">
+      Edge attribute names to stack into a single `edge_attr` feature matrix.
+    </ParamField>
+
+    ---
+
+    #### `to_scipy_sparse_matrix`
+
+    ```python
+    to_scipy_sparse_matrix(edge_index, edge_attr=None, num_nodes=None)
+    ```
+
+    Converts `edge_index` (and optional `edge_attr`) to a `scipy.sparse.coo_matrix`. Useful for integrating with SciPy-based graph algorithms.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="edge_attr" type="Tensor, optional">
+      A 1-D tensor of scalar edge weights. Multi-dimensional attributes are not supported.
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The number of nodes.
+    </ParamField>
+
+    ---
+
+    #### `from_scipy_sparse_matrix`
+
+    ```python
+    from_scipy_sparse_matrix(A)
+    ```
+
+    Converts a `scipy.sparse` matrix to an `(edge_index, edge_attr)` tuple.
+
+    <ParamField path="A" type="scipy.sparse matrix">
+      Any SciPy sparse matrix format (`coo`, `csr`, `csc`, etc.).
+    </ParamField>
+
+    ---
+
+    #### `to_dense_adj`
+
+    ```python
+    to_dense_adj(
+        edge_index,
+        batch=None,
+        edge_attr=None,
+        max_num_nodes=None,
+        batch_size=None,
+    )
+    ```
+
+    Converts `edge_index` to a dense adjacency matrix of shape `[batch_size, max_num_nodes, max_num_nodes]`. When `batch` is `None`, the output shape is `[1, num_nodes, num_nodes]`.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="batch" type="Tensor, optional">
+      Batch vector of shape `[num_nodes]` assigning each node to a graph in the batch.
+    </ParamField>
+    <ParamField path="edge_attr" type="Tensor, optional">
+      Edge weights or features. If provided, used as values in the adjacency matrix instead of ones.
+    </ParamField>
+    <ParamField path="max_num_nodes" type="int, optional">
+      Maximum number of nodes in any graph of the batch. Inferred from `batch` if not given.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="Aggregation">
+
+    Low-level scatter and segment operations that underpin all PyG message-passing layers.
+
+    ```python
+    import torch
+    from torch_geometric.utils import scatter, segment
+
+    src = torch.tensor([1.0, 2.0, 3.0, 4.0])
+    index = torch.tensor([0, 0, 1, 2])
+
+    # Sum each group
+    out = scatter(src, index, dim=0, reduce='sum')
+    # tensor([3., 3., 4.])
+
+    # Segment aggregation using CSR pointers
+    ptr = torch.tensor([0, 2, 3, 4])
+    out = segment(src, ptr, reduce='sum')
+    # tensor([3., 3., 4.])
+    ```
+
+    ---
+
+    #### `scatter`
+
+    ```python
+    scatter(
+        src,
+        index,
+        dim=0,
+        out=None,
+        dim_size=None,
+        reduce='sum',
+    )
+    ```
+
+    Aggregates values from `src` into an output tensor by scattering along `dim` according to `index`. Each entry `src[i]` is added to `out[index[i]]`. Supports `'sum'`, `'mean'`, `'min'`, `'max'`, and `'mul'` reductions.
+
+    <ParamField path="src" type="Tensor">
+      The source tensor to scatter.
+    </ParamField>
+    <ParamField path="index" type="Tensor">
+      A 1-D index tensor of the same size as `src.size(dim)`.
+    </ParamField>
+    <ParamField path="dim" type="int">
+      The axis along which to scatter. Default: `0`.
+    </ParamField>
+    <ParamField path="out" type="Tensor, optional">
+      An optional pre-allocated output tensor.
+    </ParamField>
+    <ParamField path="dim_size" type="int, optional">
+      The size of the output along `dim`. Required when the maximum index in `index` is smaller than the desired output size.
+    </ParamField>
+    <ParamField path="reduce" type="str">
+      The aggregation operation: `'sum'`, `'mean'`, `'min'`, `'max'`, or `'mul'`. Default: `'sum'`.
+    </ParamField>
+
+    ---
+
+    #### `segment`
+
+    ```python
+    segment(src, ptr, reduce='sum')
+    ```
+
+    Aggregates `src` in contiguous segments defined by a CSR-format pointer vector `ptr`. Equivalent to `scatter` but uses the compressed row pointer format instead of a flat index tensor, which is more cache-efficient for sorted inputs.
+
+    <ParamField path="src" type="Tensor">
+      The source tensor to aggregate. Shape `[num_elements, *]`.
+    </ParamField>
+    <ParamField path="ptr" type="Tensor">
+      A 1-D pointer vector of size `[num_segments + 1]` in CSR format. `ptr[i]` is the start index of segment `i`.
+    </ParamField>
+    <ParamField path="reduce" type="str">
+      The aggregation operation: `'sum'`, `'mean'`, `'min'`, `'max'`, or `'mul'`. Default: `'sum'`.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="Sampling and augmentation">
+
+    Functions for negative edge sampling and stochastic data augmentation used during self-supervised or contrastive training.
+
+    ```python
+    import torch
+    from torch_geometric.utils import (
+        negative_sampling,
+        dropout_node,
+        dropout_edge,
+        mask_feature,
+    )
+
+    edge_index = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])
+    x = torch.randn(3, 16)
+
+    # Sample 4 negative (non-existing) edges
+    neg_ei = negative_sampling(edge_index, num_nodes=3, num_neg_samples=4)
+
+    # Randomly drop 50% of nodes (training only)
+    ei, node_mask, _ = dropout_node(edge_index, p=0.5, num_nodes=3)
+
+    # Randomly drop 20% of edges
+    ei, edge_mask = dropout_edge(edge_index, p=0.2)
+
+    # Zero out 30% of feature dimensions
+    x_masked = mask_feature(x, p=0.3)
+    ```
+
+    ---
+
+    #### `negative_sampling`
+
+    ```python
+    negative_sampling(
+        edge_index,
+        num_nodes=None,
+        num_neg_samples=None,
+        method='sparse',
+        force_undirected=False,
+    )
+    ```
+
+    Randomly samples edges that do not exist in `edge_index`. Returns an `edge_index`-like tensor of shape `[2, num_neg_samples]`.
+
+    <ParamField path="edge_index" type="Tensor">
+      The existing edges, used to exclude true positives from sampling.
+    </ParamField>
+    <ParamField path="num_nodes" type="int or (int, int), optional">
+      The number of nodes. Pass a tuple `(src_nodes, dst_nodes)` for bipartite graphs.
+    </ParamField>
+    <ParamField path="num_neg_samples" type="int, optional">
+      How many negative edges to sample. Defaults to the number of positive edges.
+    </ParamField>
+    <ParamField path="method" type="str">
+      Sampling strategy: `'sparse'` (rejection sampling, efficient for sparse graphs) or `'dense'` (samples from the dense complement matrix). Default: `'sparse'`.
+    </ParamField>
+    <ParamField path="force_undirected" type="bool">
+      When `True`, sampled negatives are symmetric — each sampled pair `(i, j)` also includes `(j, i)`. Default: `False`.
+    </ParamField>
+
+    ---
+
+    #### `dropout_node`
+
+    ```python
+    dropout_node(
+        edge_index,
+        p=0.5,
+        num_nodes=None,
+        training=True,
+    )
+    ```
+
+    Randomly removes nodes (and all their incident edges) with probability `p`. Returns `(edge_index, node_mask, edge_mask)`. Has no effect when `training=False`.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="p" type="float">
+      Probability of dropping each node. Default: `0.5`.
+    </ParamField>
+    <ParamField path="num_nodes" type="int, optional">
+      The number of nodes.
+    </ParamField>
+    <ParamField path="training" type="bool">
+      When `False`, the input is returned unchanged. Default: `True`.
+    </ParamField>
+
+    ---
+
+    #### `dropout_edge`
+
+    ```python
+    dropout_edge(
+        edge_index,
+        p=0.5,
+        force_undirected=False,
+        training=True,
+    )
+    ```
+
+    Randomly removes edges with probability `p`. Returns `(edge_index, edge_mask)`. Has no effect when `training=False`.
+
+    <ParamField path="edge_index" type="Tensor">
+      Graph connectivity in COO format with shape `[2, num_edges]`.
+    </ParamField>
+    <ParamField path="p" type="float">
+      Probability of dropping each edge. Default: `0.5`.
+    </ParamField>
+    <ParamField path="force_undirected" type="bool">
+      When `True`, edges are dropped in symmetric pairs to preserve the undirected property. Default: `False`.
+    </ParamField>
+    <ParamField path="training" type="bool">
+      When `False`, the input is returned unchanged. Default: `True`.
+    </ParamField>
+
+    ---
+
+    #### `mask_feature`
+
+    ```python
+    mask_feature(
+        x,
+        p=0.5,
+        mode='all',
+        fill_value=0.0,
+        training=True,
+    )
+    ```
+
+    Randomly masks node features by setting selected entries to `fill_value`. Returns the masked feature tensor.
+
+    <ParamField path="x" type="Tensor">
+      Node feature matrix of shape `[num_nodes, num_features]`.
+    </ParamField>
+    <ParamField path="p" type="float">
+      Probability of masking each feature. Default: `0.5`.
+    </ParamField>
+    <ParamField path="mode" type="str">
+      Masking mode. `'all'` masks the same features across all nodes; `'node'` samples independently per node; `'feature'` samples independently per feature. Default: `'all'`.
+    </ParamField>
+    <ParamField path="fill_value" type="float">
+      The value used to replace masked entries. Default: `0.0`.
+    </ParamField>
+    <ParamField path="training" type="bool">
+      When `False`, the input is returned unchanged. Default: `True`.
+    </ParamField>
+
+  </Accordion>
+
+</AccordionGroup>

@@ -1,0 +1,478 @@
+---
+title: "Data Classes"
+description: "API reference for graph data classes in torch_geometric.data."
+---
+
+The `torch_geometric.data` module provides the core data structures for representing graphs in PyG. All data classes act as dictionary-like containers for tensor attributes, with built-in utilities for analyzing graph structure and moving data between devices.
+
+## Data
+
+`torch_geometric.data.Data` is the primary data object for representing a single homogeneous graph. It stores node features, edge connectivity, edge features, labels, and any additional custom attributes.
+
+```python
+from torch_geometric.data import Data
+import torch
+
+edge_index = torch.tensor([[0, 1, 1, 2],
+                            [1, 0, 2, 1]], dtype=torch.long)
+x = torch.tensor([[-1], [0], [1]], dtype=torch.float)
+
+data = Data(x=x, edge_index=edge_index)
+print(data)
+# Data(x=[3, 1], edge_index=[2, 4])
+
+print(data.num_nodes)   # 3
+print(data.num_edges)   # 4
+print(data.is_directed())  # True
+```
+
+**Constructor**
+
+```python
+Data(
+    x=None,
+    edge_index=None,
+    edge_attr=None,
+    y=None,
+    pos=None,
+    time=None,
+    **kwargs,
+)
+```
+
+<AccordionGroup>
+  <Accordion title="Standard attributes">
+    <ParamField path="x" type="torch.Tensor">
+      Node feature matrix with shape `[num_nodes, num_node_features]`. Each row corresponds to one node.
+    </ParamField>
+
+    <ParamField path="edge_index" type="torch.LongTensor">
+      Graph connectivity in COO (coordinate) format with shape `[2, num_edges]`. The first row holds source node indices; the second row holds destination node indices.
+    </ParamField>
+
+    <ParamField path="edge_attr" type="torch.Tensor">
+      Edge feature matrix with shape `[num_edges, num_edge_features]`. Rows correspond to edges in the same order as `edge_index`.
+    </ParamField>
+
+    <ParamField path="y" type="torch.Tensor">
+      Graph-level or node-level ground-truth labels with arbitrary shape. For node classification this is typically `[num_nodes]`; for graph classification `[1]`.
+    </ParamField>
+
+    <ParamField path="pos" type="torch.Tensor">
+      Node position matrix with shape `[num_nodes, num_dimensions]`. Used for 3D point clouds and spatial graphs.
+    </ParamField>
+
+    <ParamField path="time" type="torch.Tensor">
+      Timestamps for each event with shape `[num_edges]` or `[num_nodes]`. Required for temporal graph sampling.
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="Key properties">
+    | Property | Type | Description |
+    |---|---|---|
+    | `num_nodes` | `int` | Number of nodes. Inferred from `x` if present; otherwise estimated from `edge_index.max() + 1`. Set explicitly when isolated nodes exist. |
+    | `num_edges` | `int` | Number of edges. For undirected graphs stored with both directions, this returns the total count including duplicates. |
+    | `num_node_features` | `int` | Number of features per node (width of `x`). |
+    | `num_edge_features` | `int` | Number of features per edge (width of `edge_attr`). |
+    | `is_cuda` | `bool` | `True` if any tensor attribute is on a GPU device. |
+  </Accordion>
+
+  <Accordion title="Methods">
+    **Graph structure**
+
+    ```python
+    data.is_directed()          # True if graph has directed edges
+    data.has_self_loops()       # True if any edge connects a node to itself
+    data.has_isolated_nodes()   # True if any node has no edges
+    data.is_undirected()        # True if all edges are bidirectional
+    data.coalesce()             # Sort edge_index and remove duplicates
+    data.validate(raise_on_error=True)  # Check data consistency
+    ```
+
+    **Device movement**
+
+    ```python
+    data = data.to('cuda:0')    # Move all tensors to device
+    data = data.cuda()          # Move all tensors to default CUDA device
+    data = data.cpu()           # Move all tensors to CPU
+    data = data.pin_memory()    # Pin memory for faster host-to-GPU transfer
+    ```
+
+    **Tensor operations**
+
+    ```python
+    data = data.clone()         # Deep clone all tensor attributes
+    data = data.detach()        # Detach all tensors from the computation graph
+    data = data.contiguous()    # Ensure contiguous memory layout
+    ```
+  </Accordion>
+
+  <Accordion title="Custom attributes">
+    You can attach any additional tensor or non-tensor field to a `Data` object:
+
+    ```python
+    data = Data(x=x, edge_index=edge_index)
+
+    # Add arbitrary fields
+    data.z = torch.tensor([0.5, 1.2, -0.3])  # per-node scalar
+    data.train_mask = torch.tensor([True, True, False])
+    data.graph_id = 42
+
+    # Check what attributes exist
+    print(data.keys())
+    # ['x', 'edge_index', 'z', 'train_mask', 'graph_id']
+
+    print('z' in data)  # True
+    ```
+
+    Custom attributes participate in batching automatically. Attributes whose names contain `index` are incremented by the number of nodes when batching; all other attributes are concatenated along dimension 0. Override `__inc__` or `__cat_dim__` on a subclass to change this behaviour.
+  </Accordion>
+
+  <Accordion title="Full example">
+    ```python
+    import torch
+    from torch_geometric.data import Data
+
+    # Build a simple undirected triangle graph
+    edge_index = torch.tensor([
+        [0, 1, 1, 2, 2, 0],
+        [1, 0, 2, 1, 0, 2],
+    ], dtype=torch.long)
+
+    x = torch.randn(3, 16)   # 3 nodes, 16-dim features
+    y = torch.tensor([0, 1, 0])   # node labels
+
+    data = Data(x=x, edge_index=edge_index, y=y)
+    data.train_mask = torch.tensor([True, True, False])
+
+    print(data)
+    # Data(x=[3, 16], edge_index=[2, 6], y=[3], train_mask=[3])
+
+    print(f"Nodes: {data.num_nodes}")        # 3
+    print(f"Edges: {data.num_edges}")        # 6
+    print(f"Node features: {data.num_node_features}")  # 16
+    print(f"Directed: {data.is_directed()}")  # False (symmetric edges)
+
+    # Move to GPU
+    if torch.cuda.is_available():
+        data = data.cuda()
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## HeteroData
+
+`torch_geometric.data.HeteroData` represents a heterogeneous graph with multiple node and edge types. Each node type and edge type has its own feature store, accessed via dictionary-style indexing.
+
+```python
+from torch_geometric.data import HeteroData
+import torch
+
+data = HeteroData()
+
+# Node types
+data['paper'].x = torch.randn(1000, 128)
+data['author'].x = torch.randn(500, 64)
+
+# Edge types: (src_type, relation_type, dst_type)
+data['author', 'writes', 'paper'].edge_index = torch.randint(0, 500, (2, 2000))
+data['paper', 'cites', 'paper'].edge_index = torch.randint(0, 1000, (2, 5000))
+
+print(data)
+# HeteroData(
+#   paper={ x=[1000, 128] },
+#   author={ x=[500, 64] },
+#   (author, writes, paper)={ edge_index=[2, 2000] },
+#   (paper, cites, paper)={ edge_index=[2, 5000] }
+# )
+```
+
+<AccordionGroup>
+  <Accordion title="Accessing node and edge stores">
+    ```python
+    # Node store access
+    data['paper'].x          # node feature matrix for 'paper' nodes
+    data['paper'].num_nodes  # number of paper nodes
+
+    # Edge store access — full 3-tuple key
+    data['author', 'writes', 'paper'].edge_index
+    data['author', 'writes', 'paper'].num_edges
+
+    # Shorthand when relation type is unambiguous
+    data['author', 'paper'].edge_index
+
+    # Iterate over all node stores
+    for node_type, node_store in data.node_items():
+        print(node_type, node_store.num_nodes)
+
+    # Iterate over all edge stores
+    for edge_type, edge_store in data.edge_items():
+        print(edge_type, edge_store.num_edges)
+    ```
+  </Accordion>
+
+  <Accordion title="Methods">
+    ```python
+    # Returns (node_types, edge_types)
+    node_types, edge_types = data.metadata()
+    print(node_types)   # ['paper', 'author']
+    print(edge_types)   # [('author', 'writes', 'paper'), ('paper', 'cites', 'paper')]
+
+    # Convert to a homogeneous Data object
+    # Node/edge type information is stored as integer attributes
+    homo_data = data.to_homogeneous()
+
+    # Device movement works the same as Data
+    data = data.to('cuda:0')
+    data = data.cpu()
+    ```
+  </Accordion>
+
+  <Accordion title="Initialization alternatives">
+    ```python
+    # (1) Assign after creation (shown above)
+    data = HeteroData()
+    data['paper'].x = x_paper
+
+    # (2) Keyword arguments — use double underscore for edge types
+    data = HeteroData(
+        paper={'x': x_paper},
+        author={'x': x_author},
+        author__writes__paper={'edge_index': edge_index},
+    )
+
+    # (3) Dictionary argument
+    data = HeteroData({
+        'paper': {'x': x_paper},
+        ('author', 'writes', 'paper'): {'edge_index': edge_index},
+    })
+    ```
+  </Accordion>
+
+  <Accordion title="Academic graph example">
+    ```python
+    import torch
+    from torch_geometric.data import HeteroData
+
+    data = HeteroData()
+
+    num_papers  = 3000
+    num_authors = 1200
+
+    # Node features
+    data['paper'].x  = torch.randn(num_papers, 128)
+    data['author'].x = torch.randn(num_authors, 64)
+
+    # Node labels (paper topics)
+    data['paper'].y = torch.randint(0, 7, (num_papers,))
+
+    # Train/val/test masks on paper nodes
+    perm = torch.randperm(num_papers)
+    data['paper'].train_mask = torch.zeros(num_papers, dtype=torch.bool)
+    data['paper'].train_mask[perm[:2000]] = True
+
+    # Edge connectivity
+    data['author', 'writes', 'paper'].edge_index = \
+        torch.randint(0, min(num_authors, num_papers), (2, 6000))
+    data['paper', 'cites', 'paper'].edge_index = \
+        torch.randint(0, num_papers, (2, 10000))
+
+    node_types, edge_types = data.metadata()
+    print(f"Node types: {node_types}")
+    print(f"Edge types: {edge_types}")
+    print(f"Papers:  {data['paper'].num_nodes}")
+    print(f"Authors: {data['author'].num_nodes}")
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Batch
+
+`torch_geometric.data.Batch` represents multiple graphs packed into a single disconnected graph. It inherits from `Data` (or `HeteroData`) and adds a `batch` vector that maps each node back to its source graph index.
+
+```python
+from torch_geometric.data import Data, Batch
+import torch
+
+graphs = [
+    Data(x=torch.randn(3, 16), edge_index=torch.tensor([[0,1],[1,2]])),
+    Data(x=torch.randn(5, 16), edge_index=torch.tensor([[0,1,2,3],[1,2,3,4]])),
+    Data(x=torch.randn(4, 16), edge_index=torch.tensor([[0,1,1,2],[1,0,2,1]])),
+]
+
+batch = Batch.from_data_list(graphs)
+print(batch)
+# DataBatch(x=[12, 16], edge_index=[2, 7], batch=[12], ptr=[4])
+
+print(batch.num_graphs)  # 3
+print(batch.batch)       # tensor([0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2])
+```
+
+<AccordionGroup>
+  <Accordion title="Class methods and properties">
+    <ParamField path="Batch.from_data_list" type="classmethod">
+      Creates a `Batch` from a list of `Data` or `HeteroData` objects. Edge indices are incremented per-graph so they reference the correct nodes in the packed graph.
+
+      ```python
+      batch = Batch.from_data_list(
+          data_list,
+          follow_batch=None,   # list of keys to create extra batch vectors for
+          exclude_keys=None,   # list of keys to omit from the batch
+      )
+      ```
+    </ParamField>
+
+    <ParamField path="batch.to_data_list" type="method">
+      Reverses `from_data_list`. Splits the batch back into the original list of individual `Data` objects.
+
+      ```python
+      graphs = batch.to_data_list()
+      ```
+    </ParamField>
+
+    <ParamField path="batch.num_graphs" type="int">
+      The number of graphs packed into this batch.
+    </ParamField>
+
+    <ParamField path="batch.batch" type="torch.LongTensor">
+      A 1-D tensor of shape `[num_nodes]` where `batch[i]` is the index of the graph that node `i` belongs to. Used in GNN pooling layers to aggregate node representations per graph.
+    </ParamField>
+
+    <ParamField path="batch.ptr" type="torch.LongTensor">
+      Cumulative count of nodes per graph, shape `[num_graphs + 1]`. Equivalent to `torch.bincount(batch).cumsum(0)` prepended with 0.
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="Using batch in graph-level tasks">
+    ```python
+    import torch
+    from torch_geometric.data import Data, Batch
+    from torch_geometric.nn import global_mean_pool
+
+    graphs = [Data(x=torch.randn(n, 32)) for n in [4, 6, 3, 5]]
+    batch = Batch.from_data_list(graphs)
+
+    # After running a GNN, pool node embeddings to graph level
+    node_embeddings = torch.randn(batch.num_nodes, 64)
+    graph_embeddings = global_mean_pool(node_embeddings, batch.batch)
+    print(graph_embeddings.shape)  # torch.Size([4, 64])
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Dataset and InMemoryDataset
+
+`torch_geometric.data.Dataset` and `torch_geometric.data.InMemoryDataset` are abstract base classes for building custom graph datasets. Both handle automatic downloading and processing, with `InMemoryDataset` additionally collating all graphs into a single in-memory object for fast access.
+
+<AccordionGroup>
+  <Accordion title="Abstract interface">
+    Subclasses must implement the following:
+
+    | Member | Kind | Description |
+    |---|---|---|
+    | `raw_file_names` | property | File names that must exist in `root/raw/` to skip downloading. |
+    | `processed_file_names` | property | File names that must exist in `root/processed/` to skip processing. |
+    | `download()` | method | Download raw data to `self.raw_dir`. |
+    | `process()` | method | Convert raw data to `Data` objects and save to `self.processed_dir`. |
+    | `len()` | method | (`Dataset` only) Return the number of graphs. |
+    | `get(idx)` | method | (`Dataset` only) Load and return the graph at index `idx`. |
+
+    **Constructor parameters** (both classes)
+
+    <ParamField path="root" type="str">
+      Root directory. Raw files go in `root/raw/`; processed files go in `root/processed/`.
+    </ParamField>
+
+    <ParamField path="transform" type="callable">
+      Applied to every `Data` object on each access (at training time). Use for data augmentation or on-the-fly feature computation.
+    </ParamField>
+
+    <ParamField path="pre_transform" type="callable">
+      Applied to every `Data` object once before saving to disk. Use for expensive pre-processing steps.
+    </ParamField>
+
+    <ParamField path="pre_filter" type="callable">
+      A function returning `True` or `False`. Graphs for which it returns `False` are excluded from the dataset.
+    </ParamField>
+
+    <ParamField path="force_reload" type="bool" default="False">
+      Re-run `process()` even if processed files already exist.
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="Custom InMemoryDataset example">
+    ```python
+    import torch
+    from torch_geometric.data import Data, InMemoryDataset
+
+    class MyDataset(InMemoryDataset):
+        def __init__(self, root, transform=None, pre_transform=None):
+            super().__init__(root, transform, pre_transform)
+            self.load(self.processed_paths[0])
+
+        @property
+        def raw_file_names(self):
+            return ['my_data.csv']
+
+        @property
+        def processed_file_names(self):
+            return ['data.pt']
+
+        def download(self):
+            # Download raw_file_names to self.raw_dir
+            pass
+
+        def process(self):
+            data_list = []
+            # Read self.raw_paths[0], build Data objects
+            for i in range(100):
+                x = torch.randn(10, 16)
+                edge_index = torch.randint(0, 10, (2, 20))
+                y = torch.randint(0, 5, (1,))
+                data_list.append(Data(x=x, edge_index=edge_index, y=y))
+
+            if self.pre_filter is not None:
+                data_list = [d for d in data_list if self.pre_filter(d)]
+            if self.pre_transform is not None:
+                data_list = [self.pre_transform(d) for d in data_list]
+
+            self.save(data_list, self.processed_paths[0])
+
+    dataset = MyDataset(root='/tmp/my_dataset')
+    print(len(dataset))    # 100
+    print(dataset[0])      # Data(x=[10, 16], edge_index=[2, 20], y=[1])
+    ```
+  </Accordion>
+
+  <Accordion title="Indexing and splitting">
+    ```python
+    from torch_geometric.datasets import TUDataset
+
+    dataset = TUDataset(root='/tmp/MUTAG', name='MUTAG')
+
+    # Shuffle and split
+    dataset = dataset.shuffle()
+    n = len(dataset)
+    train_dataset = dataset[:int(0.8 * n)]
+    val_dataset   = dataset[int(0.8 * n):int(0.9 * n)]
+    test_dataset  = dataset[int(0.9 * n):]
+
+    # Index with a boolean mask
+    import torch
+    mask = torch.zeros(n, dtype=torch.bool)
+    mask[:50] = True
+    subset = dataset[mask]
+
+    # Dataset-level properties
+    print(dataset.num_node_features)  # features per node
+    print(dataset.num_edge_features)  # features per edge
+    print(dataset.num_classes)        # number of distinct labels
+    ```
+  </Accordion>
+</AccordionGroup>

@@ -1,0 +1,302 @@
+---
+title: "GNN Explainability"
+description: "Explaining and interpreting GNN model predictions using built-in explainability algorithms."
+---
+
+Interpreting GNN predictions is essential for building trust in model outputs, debugging failures, and satisfying requirements in regulated domains. PyG provides the `torch_geometric.explain` package for first-class GNN explainability support, including a flexible explainer interface, several explanation algorithms, visualization utilities, and quantitative evaluation metrics.
+
+<Warning>
+  The explanation APIs described here may change in future releases as PyG continues to improve their ease of use and generalizability.
+</Warning>
+
+## The Explainer interface
+
+The `Explainer` class is the unified entry point for generating explanations. It accepts an explanation algorithm, mask configuration, and a model configuration, then produces an `Explanation` or `HeteroExplanation` object indicating which nodes, edges, and features are most important for a given prediction.
+
+```python
+from torch_geometric.explain import Explainer, GNNExplainer
+
+explainer = Explainer(
+    model=model,
+    algorithm=GNNExplainer(epochs=200),
+    explanation_type='model',
+    node_mask_type='attributes',
+    edge_mask_type='object',
+    model_config=dict(
+        mode='multiclass_classification',
+        task_level='node',
+        return_type='log_probs',
+    ),
+)
+
+# Generate an explanation for the node at index 10:
+explanation = explainer(x, edge_index, index=node_idx)
+print(explanation.node_mask)
+print(explanation.edge_mask)
+```
+
+The `Explainer` constructor accepts the following key parameters:
+
+| Parameter | Description |
+|-----------|-------------|
+| `model` | The `torch.nn.Module` to explain. |
+| `algorithm` | An `ExplainerAlgorithm` instance (*e.g.*, `GNNExplainer`). |
+| `explanation_type` | Whether to explain the model output (`'model'`) or the underlying phenomenon (`'phenomenon'`). |
+| `node_mask_type` | Mask granularity for nodes: `None`, `'object'`, `'common_attributes'`, or `'attributes'`. |
+| `edge_mask_type` | Mask granularity for edges: same options as `node_mask_type`. |
+| `model_config` | A `ModelConfig` or dict describing the model's task and output format. |
+| `threshold_config` | Optional `ThresholdConfig` to post-process masks (*e.g.*, top-k or hard thresholding). |
+
+## Available algorithms
+
+PyG ships with several explanation algorithms, each suited to different model types and use cases.
+
+<AccordionGroup>
+  <Accordion title="GNNExplainer">
+    `GNNExplainer` is a perturbation-based method that learns soft masks over nodes and edges by optimizing them to maximally explain a single prediction. It works on any differentiable GNN model and supports both homogeneous and heterogeneous graphs.
+
+    ```python
+    from torch_geometric.explain import GNNExplainer
+
+    algorithm = GNNExplainer(epochs=200, lr=0.01)
+    ```
+  </Accordion>
+
+  <Accordion title="CaptumExplainer">
+    `CaptumExplainer` wraps the [Captum](https://captum.ai) attribution library, exposing methods such as Integrated Gradients, Saliency, and DeepLIFT for any homogeneous or heterogeneous PyG model.
+
+    ```python
+    from torch_geometric.explain import CaptumExplainer
+
+    algorithm = CaptumExplainer('IntegratedGradients')
+    ```
+
+    <Note>
+      `CaptumExplainer` requires the `captum` package to be installed separately:
+      ```bash
+      pip install captum
+      ```
+    </Note>
+  </Accordion>
+
+  <Accordion title="AttentionExplainer">
+    `AttentionExplainer` derives edge importance directly from the attention coefficients produced by attention-based GNN layers such as `GATConv`, `GATv2Conv`, or `TransformerConv`. Attention scores are aggregated across layers and heads using a configurable reduction.
+
+    ```python
+    from torch_geometric.explain import AttentionExplainer
+
+    algorithm = AttentionExplainer(reduce='max')
+    ```
+
+    <Tip>
+      `AttentionExplainer` is the most efficient choice when your model already uses attention-based layers like `GATConv`. It produces explanations without any additional optimization, using attention weights that the model has already computed.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="PGExplainer">
+    `PGExplainer` is a parametric explainer that trains a separate neural network to predict edge masks across many graphs. It is well suited to graph-level tasks and supports batch-wise training.
+
+    ```python
+    from torch_geometric.explain import PGExplainer
+
+    algorithm = PGExplainer(epochs=30, lr=0.003)
+    ```
+  </Accordion>
+
+  <Accordion title="GraphMaskExplainer">
+    `GraphMaskExplainer` learns binary-like masks during training using a relaxed Bernoulli distribution, providing explanations that are sparse by construction.
+
+    ```python
+    from torch_geometric.explain import GraphMaskExplainer
+
+    algorithm = GraphMaskExplainer(num_layers=2, epochs=100)
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## ExplainerConfig: explanation types
+
+The `explanation_type` parameter controls how the algorithm interprets and optimizes its masks:
+
+- **`'model'`** — explains the *model's prediction*. The algorithm optimizes masks such that the masked subgraph leads to the same prediction as the full graph. Use this when you want to understand what the model learned.
+
+- **`'phenomenon'`** — explains the *underlying phenomenon* the model is trying to predict. The algorithm optimizes masks against the ground-truth target rather than the model output. Use this when you care about the actual data distribution, not the model's approximation.
+
+## ModelConfig: task and output format
+
+`ModelConfig` (or an equivalent dict) tells the `Explainer` how to interpret model outputs. The three key fields are:
+
+| Field | Options | Description |
+|-------|---------|-------------|
+| `mode` | `'multiclass_classification'`, `'binary_classification'`, `'regression'` | The prediction task the model performs. |
+| `task_level` | `'node'`, `'edge'`, `'graph'` | The granularity at which predictions are made. |
+| `return_type` | `'log_probs'`, `'probs'`, `'raw'` | The format of the model's output tensor. |
+
+## Use cases and examples
+
+<Tabs>
+  <Tab title="Node classification (homogeneous)">
+    ```python
+    from torch_geometric.data import Data
+    from torch_geometric.explain import Explainer, GNNExplainer
+
+    data = Data(x=x, edge_index=edge_index)
+
+    explainer = Explainer(
+        model=model,
+        algorithm=GNNExplainer(epochs=200),
+        explanation_type='model',
+        node_mask_type='attributes',
+        edge_mask_type='object',
+        model_config=dict(
+            mode='multiclass_classification',
+            task_level='node',
+            return_type='log_probs',
+        ),
+    )
+
+    explanation = explainer(data.x, data.edge_index, index=10)
+    print(explanation.edge_mask)
+    print(explanation.node_mask)
+    ```
+  </Tab>
+
+  <Tab title="Node classification (heterogeneous)">
+    ```python
+    from torch_geometric.data import HeteroData
+    from torch_geometric.explain import Explainer, CaptumExplainer
+    import torch
+
+    hetero_data = HeteroData(...)
+
+    explainer = Explainer(
+        model,
+        algorithm=CaptumExplainer('IntegratedGradients'),
+        explanation_type='model',
+        node_mask_type='attributes',
+        edge_mask_type='object',
+        model_config=dict(
+            mode='multiclass_classification',
+            task_level='node',
+            return_type='probs',
+        ),
+    )
+
+    # Batch-wise explanation for nodes at indices 1 and 3:
+    hetero_explanation = explainer(
+        hetero_data.x_dict,
+        hetero_data.edge_index_dict,
+        index=torch.tensor([1, 3]),
+    )
+    print(hetero_explanation.edge_mask_dict)
+    print(hetero_explanation.node_mask_dict)
+    ```
+  </Tab>
+
+  <Tab title="Graph regression (PGExplainer)">
+    ```python
+    from torch_geometric.data import Data
+    from torch_geometric.explain import Explainer, PGExplainer
+    from torch_geometric.loader import DataLoader
+
+    dataset = ...
+    loader = DataLoader(dataset, batch_size=1, shuffle=True)
+
+    explainer = Explainer(
+        model=model,
+        algorithm=PGExplainer(epochs=30, lr=0.003),
+        explanation_type='phenomenon',
+        edge_mask_type='object',
+        model_config=dict(
+            mode='regression',
+            task_level='graph',
+            return_type='raw',
+        ),
+        # Keep only the top 10 most important edges:
+        threshold_config=dict(threshold_type='topk', value=10),
+    )
+
+    # PGExplainer requires a separate training phase because it is
+    # parametric — it uses a neural network to generate explanations:
+    for epoch in range(30):
+        for batch in loader:
+            loss = explainer.algorithm.train(
+                epoch, model, batch.x, batch.edge_index,
+                target=batch.target,
+            )
+
+    explanation = explainer(dataset[0].x, dataset[0].edge_index)
+    print(explanation.edge_mask)
+    ```
+  </Tab>
+</Tabs>
+
+## Visualizing explanations
+
+The `Explanation` object provides built-in visualization methods:
+
+```python
+# Visualize the top-10 most important features:
+explanation.visualize_feature_importance(top_k=10)
+
+# Visualize the explanation subgraph (nodes and edges):
+explanation.visualize_graph()
+```
+
+`HeteroExplanation` objects expose the same interface but operate on per-type masks via `node_mask_dict` and `edge_mask_dict`.
+
+## Evaluating explanation quality
+
+The `torch_geometric.explain.metric` module provides quantitative metrics for assessing explanation quality.
+
+<Steps>
+  <Step title="Fidelity">
+    Fidelity measures how much the model's prediction changes when the explanation subgraph is removed or retained. High fidelity indicates that the explanation captures genuinely important structure.
+
+    ```python
+    from torch_geometric.explain import fidelity
+
+    fidelity_scores = fidelity(explainer, explanation)
+    print(fidelity_scores)
+    ```
+  </Step>
+
+  <Step title="Unfaithfulness">
+    Unfaithfulness quantifies the divergence between the model's predictions on the full graph and on the masked explanation subgraph. Lower values indicate more faithful explanations.
+
+    ```python
+    from torch_geometric.explain import unfaithfulness
+
+    metric = unfaithfulness(explainer, explanation)
+    print(metric)
+    ```
+  </Step>
+
+  <Step title="Ground-truth accuracy">
+    When ground-truth edge or node masks are available (*e.g.*, in synthetic benchmarks), you can compute precision, recall, and F1 against them.
+
+    ```python
+    from torch_geometric.explain import groundtruth_metrics
+
+    scores = groundtruth_metrics(explanation, ground_truth_mask)
+    print(scores)
+    ```
+  </Step>
+
+  <Step title="Characterization score">
+    The characterization score combines fidelity+ and fidelity- into a single scalar that rewards explanations that are both sufficient and necessary.
+
+    ```python
+    from torch_geometric.explain import characterization_score
+
+    score = characterization_score(fidelity_plus, fidelity_minus)
+    print(score)
+    ```
+  </Step>
+</Steps>
+
+## Further reading
+
+- [API reference](/api/explain)
+- [GraphFramEx paper](https://arxiv.org/abs/2206.09677) — systematic evaluation framework for GNN explainability methods
+- [PyG explainability blog post](https://medium.com/@pytorch_geometric/graph-machine-learning-explainability-with-pyg-ff13cffc23c2)

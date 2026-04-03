@@ -1,0 +1,437 @@
+---
+title: "Evaluation Metrics"
+description: "API reference for graph learning evaluation metrics in torch_geometric.metrics."
+---
+
+The `torch_geometric.metrics` module provides stateful evaluation metrics for GNN models. All link prediction metrics follow a consistent `update` → `compute` → `reset` interface and are compatible with [torchmetrics](https://torchmetrics.readthedocs.io) distributed training when the package is installed.
+
+```python
+from torch_geometric.metrics import LinkPredPrecision, LinkPredMetricCollection
+```
+
+<Note>
+  For standard node and graph classification metrics (accuracy, AUROC, F1 score, confusion matrix), PyG recommends using [torchmetrics](https://torchmetrics.readthedocs.io) directly. The `torch_geometric.metrics` module focuses on retrieval-oriented metrics specific to link prediction tasks.
+</Note>
+
+---
+
+## Link prediction metrics
+
+Link prediction is framed as a retrieval problem: for each source node, the model ranks all possible destination nodes and returns the top-`k` predictions as a matrix of shape `[batch_size, k]`. The metrics below evaluate the quality of these rankings against ground-truth positive edges.
+
+### Common interface
+
+Every `LinkPredMetric` subclass shares the following methods:
+
+```python
+metric = LinkPredPrecision(k=10)
+
+# Inside your evaluation loop:
+for batch in loader:
+    pred_index_mat = model.recommend(batch, k=10)  # [batch_size, k]
+    metric.update(pred_index_mat, batch.edge_label_index)
+
+precision_at_10 = metric.compute()
+metric.reset()
+```
+
+**`update(pred_index_mat, edge_label_index, edge_label_weight=None)`**
+
+Accumulates predictions for one mini-batch. Call repeatedly across batches before calling `compute()`.
+
+<ParamField path="pred_index_mat" type="Tensor">
+  Top-`k` predicted destination node indices for each source node. Shape `[batch_size, k]`.
+</ParamField>
+<ParamField path="edge_label_index" type="Tensor or (Tensor, Tensor)">
+  Ground-truth positive edges in COO format, shape `[2, num_ground_truth_edges]`. Row 0 contains source indices; row 1 contains destination indices.
+</ParamField>
+<ParamField path="edge_label_weight" type="Tensor, optional">
+  Relevance weights for ground-truth edges, shape `[num_ground_truth_edges]`. Must be positive. Required for weighted variants of NDCG and Recall; ignored by all other metrics.
+</ParamField>
+
+**`compute() → Tensor`**
+
+Returns the aggregated scalar metric value averaged over all source nodes that have at least one ground-truth positive.
+
+**`reset()`**
+
+Clears accumulated state. Call after `compute()` before starting a new evaluation epoch.
+
+---
+
+<AccordionGroup>
+
+  <Accordion title="LinkPredPrecision">
+
+    Computes **Precision\@k**: the fraction of the top-`k` predictions that are true positives.
+
+    ```
+    Precision@k = (# relevant items in top-k) / k
+    ```
+
+    A high precision means the model surfaces relevant items early in the ranking with few false positives.
+
+    ```python
+    from torch_geometric.metrics import LinkPredPrecision
+
+    metric = LinkPredPrecision(k=10)
+    metric.update(pred_index_mat, edge_label_index)
+    print(metric.compute())  # tensor(0.37)
+    metric.reset()
+    ```
+
+    ### Constructor
+
+    ```python
+    LinkPredPrecision(k)
+    ```
+
+    <ParamField path="k" type="int">
+      The cutoff rank. Only the top-`k` predictions are evaluated. Must be a positive integer.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="LinkPredRecall">
+
+    Computes **Recall\@k**: the fraction of all true positives that appear in the top-`k` predictions.
+
+    ```
+    Recall@k = (# relevant items in top-k) / (# total relevant items)
+    ```
+
+    A high recall means the model retrieves most of the ground-truth edges within the top-`k`.
+
+    ```python
+    from torch_geometric.metrics import LinkPredRecall
+
+    metric = LinkPredRecall(k=50)
+    metric.update(pred_index_mat, edge_label_index)
+    print(metric.compute())  # tensor(0.48)
+    metric.reset()
+    ```
+
+    ### Constructor
+
+    ```python
+    LinkPredRecall(k, weighted=False)
+    ```
+
+    <ParamField path="k" type="int">
+      The cutoff rank.
+    </ParamField>
+    <ParamField path="weighted" type="bool">
+      When `True`, ground-truth edges are weighted by `edge_label_weight` and the denominator becomes the sum of weights rather than the count. Default: `False`.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="LinkPredF1">
+
+    Computes the **F1\@k** score: the harmonic mean of Precision\@k and Recall\@k.
+
+    ```
+    F1@k = 2 * (Precision@k * Recall@k) / (Precision@k + Recall@k)
+    ```
+
+    Balances the trade-off between precision and recall into a single number.
+
+    ```python
+    from torch_geometric.metrics import LinkPredF1
+
+    metric = LinkPredF1(k=20)
+    metric.update(pred_index_mat, edge_label_index)
+    print(metric.compute())
+    metric.reset()
+    ```
+
+    ### Constructor
+
+    ```python
+    LinkPredF1(k)
+    ```
+
+    <ParamField path="k" type="int">
+      The cutoff rank.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="LinkPredMAP">
+
+    Computes **MAP\@k** (Mean Average Precision): the mean of the precision scores computed at each rank position where a relevant item is found, up to rank `k`.
+
+    MAP rewards models that place relevant items at the top of the ranking, not just anywhere in the top-`k`.
+
+    ```python
+    from torch_geometric.metrics import LinkPredMAP
+
+    metric = LinkPredMAP(k=10)
+    metric.update(pred_index_mat, edge_label_index)
+    print(metric.compute())  # tensor(0.375)
+    metric.reset()
+    ```
+
+    ### Constructor
+
+    ```python
+    LinkPredMAP(k)
+    ```
+
+    <ParamField path="k" type="int">
+      The cutoff rank.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="LinkPredNDCG">
+
+    Computes **NDCG\@k** (Normalized Discounted Cumulative Gain). Assigns a logarithmically discounted gain to each relevant item based on its position, then normalizes by the ideal ordering.
+
+    ```
+    DCG@k  = sum_i  rel_i / log2(i + 1)   for i = 1..k
+    NDCG@k = DCG@k / IDCG@k
+    ```
+
+    Higher positions (smaller `i`) contribute more to the score. NDCG is widely used in information retrieval and recommendation benchmarks.
+
+    ```python
+    from torch_geometric.metrics import LinkPredNDCG
+
+    # Unweighted: binary relevance
+    metric = LinkPredNDCG(k=10)
+    metric.update(pred_index_mat, edge_label_index)
+    print(metric.compute())
+
+    # Weighted: graded relevance using edge_label_weight
+    metric_w = LinkPredNDCG(k=10, weighted=True)
+    metric_w.update(pred_index_mat, edge_label_index, edge_label_weight=scores)
+    print(metric_w.compute())
+    ```
+
+    ### Constructor
+
+    ```python
+    LinkPredNDCG(k, weighted=False)
+    ```
+
+    <ParamField path="k" type="int">
+      The cutoff rank.
+    </ParamField>
+    <ParamField path="weighted" type="bool">
+      When `True`, relevance scores from `edge_label_weight` are used as graded gains instead of binary relevance. The ideal DCG is computed from the sorted weight vector. Default: `False`.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="LinkPredMRR">
+
+    Computes **MRR\@k** (Mean Reciprocal Rank): the mean of the reciprocal rank of the first relevant item found in the top-`k` predictions.
+
+    ```
+    RR@k = 1 / rank_of_first_relevant_item   (or 0 if none found in top-k)
+    MRR@k = mean(RR@k) over all queries
+    ```
+
+    MRR is well-suited for tasks where only the first correct recommendation matters.
+
+    ```python
+    from torch_geometric.metrics import LinkPredMRR
+
+    metric = LinkPredMRR(k=10)
+    metric.update(pred_index_mat, edge_label_index)
+    print(metric.compute())
+    metric.reset()
+    ```
+
+    ### Constructor
+
+    ```python
+    LinkPredMRR(k)
+    ```
+
+    <ParamField path="k" type="int">
+      The cutoff rank.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="LinkPredHitRatio">
+
+    Computes **Hit Ratio\@k**: the percentage of source nodes for which at least one relevant destination node appears in the top-`k` predictions.
+
+    ```
+    HitRatio@k = (# queries with at least one relevant item in top-k) / (# queries)
+    ```
+
+    Indicates how broadly the model satisfies users, regardless of how many relevant items it retrieves per user.
+
+    ```python
+    from torch_geometric.metrics import LinkPredHitRatio
+
+    metric = LinkPredHitRatio(k=20)
+    metric.update(pred_index_mat, edge_label_index)
+    print(metric.compute())
+    metric.reset()
+    ```
+
+    ### Constructor
+
+    ```python
+    LinkPredHitRatio(k)
+    ```
+
+    <ParamField path="k" type="int">
+      The cutoff rank.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="LinkPredCoverage">
+
+    Computes **Coverage\@k**: the proportion of unique destination nodes that appear in the top-`k` recommendations across all source nodes.
+
+    ```
+    Coverage@k = |union of top-k predicted items over all queries| / num_dst_nodes
+    ```
+
+    A model with high coverage explores a wide range of items rather than repeatedly recommending the same popular nodes.
+
+    ```python
+    from torch_geometric.metrics import LinkPredCoverage
+
+    metric = LinkPredCoverage(k=10, num_dst_nodes=10000)
+    metric.update(pred_index_mat, edge_label_index)
+    print(metric.compute())
+    metric.reset()
+    ```
+
+    ### Constructor
+
+    ```python
+    LinkPredCoverage(k, num_dst_nodes)
+    ```
+
+    <ParamField path="k" type="int">
+      The cutoff rank.
+    </ParamField>
+    <ParamField path="num_dst_nodes" type="int">
+      The total number of destination nodes in the dataset. Used as the denominator for coverage.
+    </ParamField>
+
+  </Accordion>
+
+  <Accordion title="LinkPredDiversity">
+
+    Computes **Diversity\@k** based on item categories. For each source node, diversity measures the pairwise dissimilarity of the top-`k` recommended items:
+
+    ```
+    div(u@k) = 1 - (1 / (k * (k-1))) * sum_{i≠j} sim(i, j)
+    ```
+
+    where `sim(i, j) = 1` if items `i` and `j` share the same category, and `0` otherwise. Higher diversity indicates recommendations spanning a broader range of item categories.
+
+    ```python
+    from torch_geometric.metrics import LinkPredDiversity
+
+    # category[i] = the category index of destination node i
+    metric = LinkPredDiversity(k=10, category=category_tensor)
+    metric.update(pred_index_mat, edge_label_index)
+    print(metric.compute())
+    metric.reset()
+    ```
+
+    ### Constructor
+
+    ```python
+    LinkPredDiversity(k, category)
+    ```
+
+    <ParamField path="k" type="int">
+      The cutoff rank.
+    </ParamField>
+    <ParamField path="category" type="Tensor">
+      A 1-D integer tensor of length `num_dst_nodes` mapping each destination node to a category index.
+    </ParamField>
+
+  </Accordion>
+
+</AccordionGroup>
+
+---
+
+## LinkPredMetricCollection
+
+Evaluates multiple link prediction metrics in a single pass over the data. The collection shares the intermediate relevance matrix computation across all constituent metrics, reducing redundant work.
+
+```python
+from torch_geometric.metrics import (
+    LinkPredMAP,
+    LinkPredMetricCollection,
+    LinkPredNDCG,
+    LinkPredPrecision,
+    LinkPredRecall,
+)
+
+metrics = LinkPredMetricCollection([
+    LinkPredMAP(k=10),
+    LinkPredPrecision(k=100),
+    LinkPredRecall(k=50),
+    LinkPredNDCG(k=10),
+])
+
+# Evaluation loop
+for batch in eval_loader:
+    pred_index_mat = model.recommend(batch, k=100)
+    metrics.update(pred_index_mat, batch.edge_label_index)
+
+results = metrics.compute()
+metrics.reset()
+
+print(results)
+# {
+#   'LinkPredMAP@10':       tensor(0.375),
+#   'LinkPredPrecision@100': tensor(0.127),
+#   'LinkPredRecall@50':    tensor(0.483),
+#   'LinkPredNDCG@10':      tensor(0.412),
+# }
+```
+
+### Constructor
+
+```python
+LinkPredMetricCollection(metrics)
+```
+
+<ParamField path="metrics" type="list[LinkPredMetric] or dict[str, LinkPredMetric]">
+  Either a list of metric instances (keys are auto-generated as `ClassName@k`) or a dictionary mapping custom names to metric instances.
+</ParamField>
+
+### Methods
+
+**`update(pred_index_mat, edge_label_index, edge_label_weight=None)`**
+
+Identical signature to the single-metric `update()`. Efficiently shares intermediate computation across all metrics in the collection.
+
+**`compute() → dict[str, Tensor]`**
+
+Returns a dictionary mapping metric names to their scalar values.
+
+**`reset()`**
+
+Resets all constituent metrics.
+
+**`max_k` property**
+
+Returns the maximum `k` across all metrics in the collection. Useful for determining how many predictions to generate from your model.
+
+```python
+metrics = LinkPredMetricCollection([
+    LinkPredPrecision(k=10),
+    LinkPredRecall(k=50),
+    LinkPredMAP(k=20),
+])
+
+# Only need to retrieve this many candidates
+top_k_preds = model.recommend(data, k=metrics.max_k)  # k=50
+```

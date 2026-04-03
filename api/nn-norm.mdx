@@ -1,0 +1,337 @@
+---
+title: "Normalization Layers"
+description: "API reference for graph normalization layers in torch_geometric.nn.norm."
+---
+
+`torch_geometric.nn.norm` provides normalization layers designed specifically for graph-structured data. Unlike standard deep learning normalizations, graph norms must account for the variable graph sizes and batch structures common in PyG's batched graph representations.
+
+All normalization layers accept a node feature tensor `x` of shape `[num_nodes, in_channels]` and most accept an optional `batch` vector that assigns each node to a specific graph in the batch.
+
+---
+
+<AccordionGroup>
+
+<Accordion title="BatchNorm — Per-Dimension Batch Normalization">
+
+A graph-aware wrapper around `torch.nn.BatchNorm1d`. Normalizes each feature dimension across all nodes in the mini-batch (treating all nodes equally regardless of which graph they belong to):
+
+```
+x'_i = (x_i - E[x]) / sqrt(Var[x] + ε) ⊙ γ + β
+```
+
+**Signature:**
+```python
+BatchNorm(in_channels, eps=1e-5, momentum=0.1, affine=True,
+          track_running_stats=True, allow_single_element=False,
+          device=None)
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input feature channels (number of node features).
+</ParamField>
+
+<ParamField path="eps" type="float" default="1e-5">
+  Small value added to the denominator for numerical stability.
+</ParamField>
+
+<ParamField path="momentum" type="float" default="0.1">
+  Value for the running mean and variance exponential moving average.
+</ParamField>
+
+<ParamField path="affine" type="bool" default="True">
+  If `True`, learns per-channel scale (`γ`) and shift (`β`) parameters.
+</ParamField>
+
+<ParamField path="track_running_stats" type="bool" default="True">
+  If `True`, tracks running mean and variance for use at inference time.
+</ParamField>
+
+<ParamField path="allow_single_element" type="bool" default="False">
+  If `True`, batches with a single node use the running statistics instead of batch statistics (prevents division by zero). Requires `track_running_stats=True`.
+</ParamField>
+
+**Usage:**
+```python
+import torch
+from torch_geometric.nn import GCNConv
+from torch_geometric.nn.norm import BatchNorm
+
+class GCN(torch.nn.Module):
+    def __init__(self, in_channels, hidden_channels, out_channels):
+        super().__init__()
+        self.conv1 = GCNConv(in_channels, hidden_channels)
+        self.norm1 = BatchNorm(hidden_channels)
+        self.conv2 = GCNConv(hidden_channels, out_channels)
+
+    def forward(self, x, edge_index):
+        x = self.conv1(x, edge_index).relu()
+        x = self.norm1(x)
+        return self.conv2(x, edge_index)
+```
+
+</Accordion>
+
+<Accordion title="GraphNorm — Per-Graph Normalization">
+
+From ["GraphNorm: A Principled Approach to Accelerating Graph Neural Network Training"](https://arxiv.org/abs/2009.03294) (Cai et al., 2021). Normalizes node features within each individual graph in the batch (not across the whole batch). Learns a per-channel parameter `α` that controls how much of the within-graph mean to subtract:
+
+```
+x'_i = (x - α ⊙ E[x]) / sqrt(Var[x - α ⊙ E[x]] + ε) ⊙ γ + β
+```
+
+This is particularly effective for graph classification tasks where each graph is treated as an independent example.
+
+**Signature:**
+```python
+GraphNorm(in_channels, eps=1e-5, device=None)
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input feature channels.
+</ParamField>
+
+<ParamField path="eps" type="float" default="1e-5">
+  Small constant for numerical stability in the denominator.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.norm import GraphNorm
+
+norm = GraphNorm(in_channels=64)
+
+# x: [num_nodes, 64], batch: [num_nodes] graph assignment
+x = norm(x, batch=batch)  # [num_nodes, 64]
+
+# Without batch (treats all nodes as one graph)
+x = norm(x)
+```
+
+</Accordion>
+
+<Accordion title="InstanceNorm — Per-Node-Feature Normalization">
+
+Applies instance normalization independently for each node's feature vector across a set of nodes assigned to the same graph. Equivalent to normalizing within each (graph, channel) pair.
+
+**Signature:**
+```python
+InstanceNorm(in_channels, eps=1e-5, momentum=0.1, affine=False,
+             track_running_stats=False)
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input feature channels.
+</ParamField>
+
+<ParamField path="eps" type="float" default="1e-5">
+  Value added to the denominator for numerical stability.
+</ParamField>
+
+<ParamField path="momentum" type="float" default="0.1">
+  Value for computing running mean/variance (only relevant when `track_running_stats=True`).
+</ParamField>
+
+<ParamField path="affine" type="bool" default="False">
+  If `True`, learns per-channel scale and shift parameters.
+</ParamField>
+
+<ParamField path="track_running_stats" type="bool" default="False">
+  If `True`, tracks running statistics used at inference time.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.norm import InstanceNorm
+
+norm = InstanceNorm(in_channels=64)
+x = norm(x, batch=batch)  # [num_nodes, 64]
+```
+
+</Accordion>
+
+<Accordion title="LayerNorm — Layer Normalization">
+
+Applies layer normalization to node feature vectors. The `mode` parameter controls whether normalization statistics are computed per-node or per-graph, which is critical for graph-structured data.
+
+**Signature:**
+```python
+LayerNorm(in_channels, eps=1e-5, affine=True, mode='graph')
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input feature channels.
+</ParamField>
+
+<ParamField path="eps" type="float" default="1e-5">
+  Small constant added to the denominator for stability.
+</ParamField>
+
+<ParamField path="affine" type="bool" default="True">
+  If `True`, learns element-wise scale (`γ`) and shift (`β`) parameters.
+</ParamField>
+
+<ParamField path="mode" type="str" default='"graph"'>
+  Normalization mode:
+  - `"graph"` — normalizes across all nodes within the same graph (recommended for graph classification)
+  - `"node"` — normalizes each node's features independently (standard layer norm, recommended for node classification)
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.norm import LayerNorm
+
+# Graph-level normalization (for graph classification)
+norm = LayerNorm(in_channels=64, mode='graph')
+x = norm(x, batch=batch)
+
+# Node-level normalization (for node classification)
+norm = LayerNorm(in_channels=64, mode='node')
+x = norm(x)
+```
+
+</Accordion>
+
+<Accordion title="PairNorm — Over-Smoothing Prevention">
+
+From ["PairNorm: Tackling Oversmoothing in GNNs"](https://arxiv.org/abs/1909.12223) (Zhao & Akoglu, 2020). Prevents over-smoothing in deep GNNs by normalizing features to have a fixed total pairwise distance, ensuring that nodes in different classes remain distinguishable even after many message passing steps.
+
+```
+x^c_i = x_i - (1/n) Σ_i x_i            # center
+x'_i  = s · x^c_i / sqrt((1/n) Σ_i ||x^c_i||²_2)  # scale
+```
+
+**Signature:**
+```python
+PairNorm(scale=1.0, scale_individually=False, eps=1e-5)
+```
+
+<ParamField path="scale" type="float" default="1.0">
+  Scaling factor `s` controlling the target average pairwise norm.
+</ParamField>
+
+<ParamField path="scale_individually" type="bool" default="False">
+  If `True`, each node is scaled individually to unit norm (`||x'_i||_2 = s`), rather than normalizing the entire batch collectively.
+</ParamField>
+
+<ParamField path="eps" type="float" default="1e-5">
+  Numerical stability constant added to the denominator.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.norm import PairNorm
+
+norm = PairNorm(scale=1.0, scale_individually=False)
+
+# After each GNN layer to prevent over-smoothing
+x = conv(x, edge_index)
+x = norm(x, batch=batch)  # [num_nodes, channels]
+
+# Without batch (single graph)
+x = norm(x)
+```
+
+</Accordion>
+
+<Accordion title="DiffGroupNorm — Differentiable Group Normalization">
+
+From ["Towards Deeper Graph Neural Networks with Differentiable Group Normalization"](https://arxiv.org/abs/2006.06972) (Zhou et al., 2020). Normalizes node features group-wise via a learnable soft cluster assignment matrix. Nodes are softly assigned to `G` groups, and batch normalization is applied within each group:
+
+```
+S    = softmax(X W)                          # soft group assignment [N, G]
+X'   = X + λ Σ_{i=1}^G BatchNorm(S[:, i] ⊙ X)
+```
+
+**Signature:**
+```python
+DiffGroupNorm(in_channels, groups, lamda=0.01, eps=1e-5,
+              momentum=0.1, affine=True, track_running_stats=True,
+              device=None)
+```
+
+<ParamField path="in_channels" type="int">
+  Number of input feature channels (`F`).
+</ParamField>
+
+<ParamField path="groups" type="int">
+  Number of normalization groups (`G`). Each group captures a different cluster of node representations.
+</ParamField>
+
+<ParamField path="lamda" type="float" default="0.01">
+  Balancing factor `λ` between the original input and the group-normalized output.
+</ParamField>
+
+<ParamField path="eps" type="float" default="1e-5">
+  Numerical stability constant for batch normalization within each group.
+</ParamField>
+
+<ParamField path="momentum" type="float" default="0.1">
+  Momentum for running mean/variance in the group batch norms.
+</ParamField>
+
+<ParamField path="affine" type="bool" default="True">
+  If `True`, learns per-channel affine parameters in each group's batch norm.
+</ParamField>
+
+**Usage:**
+```python
+from torch_geometric.nn.norm import DiffGroupNorm
+
+norm = DiffGroupNorm(in_channels=64, groups=4, lamda=0.01)
+
+# After a GNN layer
+x = conv(x, edge_index)
+x = norm(x)  # [num_nodes, 64]
+```
+
+</Accordion>
+
+<Accordion title="MeanSubtractionNorm — Global Mean Centering">
+
+Subtracts the mean of all node features in the batch from each node. This is a simple centering operation that can help in deep networks by removing the global bias. No learnable parameters.
+
+```
+x'_i = x_i - mean(x)
+```
+
+**Signature:**
+```python
+MeanSubtractionNorm()
+```
+
+No constructor parameters. The module computes the global mean across all nodes passed in the batch.
+
+**Usage:**
+```python
+from torch_geometric.nn.norm import MeanSubtractionNorm
+
+norm = MeanSubtractionNorm()
+
+# In a GNN layer stack
+x = conv1(x, edge_index)
+x = norm(x)  # subtracts global mean from all node features
+x = x.relu()
+x = conv2(x, edge_index)
+```
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Heterogeneous Variants
+
+PyG also provides heterogeneous-aware norm layers for graphs with multiple node types:
+
+| Class | Description |
+|-------|-------------|
+| `HeteroBatchNorm` | Applies `BatchNorm` separately for each node type in a heterogeneous graph |
+| `HeteroLayerNorm` | Applies `LayerNorm` separately per node type |
+
+```python
+from torch_geometric.nn.norm import HeteroBatchNorm
+
+norm = HeteroBatchNorm(in_channels=64, num_types=3)
+x = norm(x, type_vec=node_type)  # type_vec: [num_nodes] integer type IDs
+```
